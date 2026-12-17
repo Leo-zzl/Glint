@@ -63,6 +63,12 @@ public sealed partial class CandidateReader : IDisposable
     private readonly object _eventLock = new();
     private AutomationEventHandlerBase? _selectionHandler;
     private AutomationElement? _eventItem;
+    private AutomationElement? _sessionMenu;
+    private string _eventName = "";
+    private System.Drawing.Rectangle _eventRect;
+    private long _eventTime;
+    private AutomationEventHandlerBase? _menuHandler;
+    private readonly CandidateSelectionResolver _selection = new();
     private DateTime _lastDiscovery = DateTime.MinValue;
     private IntPtr _lastWindow;
 
@@ -72,10 +78,15 @@ public sealed partial class CandidateReader : IDisposable
         {
             try
             {
-                _selectionHandler = _automation.GetDesktop().RegisterAutomationEvent(
+                var desktop = _automation.GetDesktop();
+                _selectionHandler = desktop.RegisterAutomationEvent(
                     _automation.EventLibrary.SelectionItem.ElementSelectedEvent,
                     TreeScope.Subtree,
                     OnElementSelected);
+                _menuHandler = desktop.RegisterAutomationEvent(
+                    _automation.EventLibrary.Element.MenuOpenedEvent,
+                    TreeScope.Subtree,
+                    OnMenuOpened);
             }
             catch (Exception)
             {
@@ -156,7 +167,7 @@ public sealed partial class CandidateReader : IDisposable
         }
 
         // A selection event is verifiable highlight evidence: prefer it over any guess.
-        if (ReadFromSelectionEvent() is { } fromEvent)
+        if (ReadImeSession() is { } fromEvent)
         {
             return fromEvent;
         }
@@ -210,6 +221,27 @@ public sealed partial class CandidateReader : IDisposable
         return rect.Width is > 20 and < 1600 && rect.Height is > 10 and < 900;
     }
 
+    private void OnMenuOpened(AutomationElement element, FlaUI.Core.Identifiers.EventId _)
+    {
+        try
+        {
+            if (!CandidateContainerIds.Contains(element.Properties.AutomationId.ValueOrDefault ?? "")
+                || (uint)element.Properties.ProcessId.ValueOrDefault == _ownProcessId)
+            {
+                return;
+            }
+            lock (_eventLock)
+            {
+                _sessionMenu = element;
+                _eventItem = null;
+                _selection.Reset();
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private void OnElementSelected(AutomationElement element, FlaUI.Core.Identifiers.EventId _)
     {
         try
@@ -219,20 +251,26 @@ public sealed partial class CandidateReader : IDisposable
             {
                 return;
             }
-            var name = CleanCandidateText(element.Properties.Name.ValueOrDefault ?? "");
-            if (!ContainsHan(name))
+            if (!ContainsHan(CleanCandidateText(element.Properties.Name.ValueOrDefault ?? "")))
             {
                 return;
             }
-            var process = ProcessName(pid);
-            // Only IME-hosted lists: TextInputHost, or a list inside a known/learned candidate container.
-            if (!string.Equals(process, InputHostProcess, StringComparison.OrdinalIgnoreCase) && !HasCandidateAncestor(element))
+            // Only IME candidate lists: the item must sit under a known candidate container.
+            if (FindContainerAncestor(element) is not { } container)
             {
                 return;
             }
             lock (_eventLock)
             {
+                if (_sessionMenu is null || !SafeEquals(_sessionMenu, container))
+                {
+                    _sessionMenu = container;
+                    _selection.Reset();
+                }
                 _eventItem = element;
+                _eventName = element.Properties.Name.ValueOrDefault ?? "";
+                _eventRect = element.Properties.BoundingRectangle.ValueOrDefault;
+                _eventTime = Environment.TickCount64;
             }
         }
         catch (Exception)
@@ -241,74 +279,240 @@ public sealed partial class CandidateReader : IDisposable
         }
     }
 
-    private bool HasCandidateAncestor(AutomationElement element)
+    private static bool SafeEquals(AutomationElement a, AutomationElement b)
     {
-        var walker = _automation.TreeWalkerFactory.GetRawViewWalker();
-        var current = element;
-        for (var depth = 0; depth < 8 && current is not null; depth++)
-        {
-            var id = current.Properties.AutomationId.ValueOrDefault ?? "";
-            var className = current.Properties.ClassName.ValueOrDefault ?? "";
-            if (CandidateContainerIds.Contains(id) || KnownCandidateClasses.Contains(className))
-            {
-                return true;
-            }
-            current = walker.GetParent(current);
-        }
-        return false;
-    }
-
-    private CandidateSnapshot? ReadFromSelectionEvent()
-    {
-        AutomationElement? item;
-        lock (_eventLock)
-        {
-            // Evidence stays valid while its element is live and on screen (checked below),
-            // however long the user keeps the same candidate highlighted.
-            if (_eventItem is null)
-            {
-                return null;
-            }
-            item = _eventItem;
-        }
         try
         {
-            if (item.Properties.IsOffscreen.ValueOrDefault)
-            {
-                return null;
-            }
-            var walker = _automation.TreeWalkerFactory.GetRawViewWalker();
-            var list = walker.GetParent(item);
-            if (list is null)
-            {
-                return null;
-            }
-            var container = FindContainerAncestor(list) ?? list;
-            return BuildSnapshot(container, list, (uint)item.Properties.ProcessId.ValueOrDefault, "event", null, item);
+            return a.Equals(b);
         }
         catch (Exception)
         {
-            lock (_eventLock)
-            {
-                _eventItem = null;
-            }
-            return null;
+            return false;
         }
     }
 
     private AutomationElement? FindContainerAncestor(AutomationElement element)
     {
         var walker = _automation.TreeWalkerFactory.GetRawViewWalker();
+        AutomationElement? found = null;
         var current = element;
-        for (var depth = 0; depth < 6 && current is not null; depth++)
+        for (var depth = 0; depth < 8 && current is not null; depth++)
         {
-            if (CandidateContainerIds.Contains(current.Properties.AutomationId.ValueOrDefault ?? ""))
+            var id = current.Properties.AutomationId.ValueOrDefault ?? "";
+            if (id == CandidateContainerIds[0] || id == CandidateContainerIds[1])
             {
                 return current;
             }
+            if (id == CandidateContainerIds[2] || KnownCandidateClasses.Contains(current.Properties.ClassName.ValueOrDefault ?? ""))
+            {
+                found ??= current;
+            }
             current = walker.GetParent(current);
         }
-        return null;
+        return found;
+    }
+
+    /// <summary>
+    /// Reads the IME candidate session discovered through MenuOpened / ElementSelected
+    /// events (Windows 11 Microsoft IME, whose candidate UI is not reachable from any
+    /// top-level window). The highlighted item comes from live selection state when the
+    /// IME exposes it, otherwise from <see cref="CandidateSelectionResolver"/>.
+    /// </summary>
+    private CandidateSnapshot? ReadImeSession()
+    {
+        AutomationElement? menu;
+        AutomationElement? eventItem;
+        string eventName;
+        System.Drawing.Rectangle eventRect;
+        long eventTime;
+        lock (_eventLock)
+        {
+            menu = _sessionMenu;
+            eventItem = _eventItem;
+            eventName = _eventName;
+            eventRect = _eventRect;
+            eventTime = _eventTime;
+        }
+        if (menu is null)
+        {
+            return null;
+        }
+        try
+        {
+            var menuRect = menu.Properties.BoundingRectangle.ValueOrDefault;
+            if (menu.Properties.IsOffscreen.ValueOrDefault || menuRect.Width <= 0 || menuRect.Height <= 0)
+            {
+                EndImeSession(menu);
+                return null;
+            }
+            var list = menu.Properties.AutomationId.ValueOrDefault == CandidateContainerIds[2]
+                ? menu
+                : menu.FindFirstDescendant(cf => cf.ByAutomationId(CandidateContainerIds[2])) ?? menu;
+            var items = list
+                .FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem))
+                .Where(e => !e.Properties.IsOffscreen.ValueOrDefault)
+                .ToList();
+
+            var texts = new List<string>();
+            var rects = new List<ScreenRect>();
+            int? live = null;
+            int? evt = null;
+            foreach (var item in items)
+            {
+                var name = item.Properties.Name.ValueOrDefault ?? "";
+                var text = CleanCandidateText(name);
+                if (text.Length == 0)
+                {
+                    continue;
+                }
+                var r = item.Properties.BoundingRectangle.ValueOrDefault;
+                if (live is null && HasLiveSelection(item))
+                {
+                    live = texts.Count;
+                }
+                if (evt is null && eventItem is not null
+                    && (SafeEquals(item, eventItem) || (name == eventName && r == eventRect)))
+                {
+                    evt = texts.Count;
+                }
+                texts.Add(text);
+                rects.Add(new ScreenRect(r.X, r.Y, r.Width, r.Height));
+            }
+            live ??= ListSelectionIndex(list, items);
+            if (texts.Count == 0 || !texts.Any(ContainsHan))
+            {
+                EndImeSession(menu);
+                return null;
+            }
+            int index;
+            lock (_eventLock)
+            {
+                index = _selection.Resolve(texts, live, evt, eventTime, Environment.TickCount64);
+            }
+            if (index < 0 || !ContainsHan(texts[index]) || rects[index].IsEmpty)
+            {
+                return null;
+            }
+            var vertical = rects.Count > 1 && Math.Abs(rects[1].Y - rects[0].Y) > Math.Abs(rects[1].X - rects[0].X);
+            return new CandidateSnapshot(
+                texts[index],
+                texts,
+                index,
+                rects[index],
+                new ScreenRect(menuRect.X, menuRect.Y, menuRect.Width, menuRect.Height),
+                (uint)menu.Properties.ProcessId.ValueOrDefault,
+                menu.Properties.ClassName.ValueOrDefault ?? "",
+                vertical,
+                SelectionIsExact: true,
+                Source: live is not null ? "ime-live" : "ime-session");
+        }
+        catch (Exception)
+        {
+            // The candidate UI is torn down when composition ends.
+            EndImeSession(menu);
+            return null;
+        }
+    }
+
+    /// <summary>Per-item highlight signals of the current IME session, for diagnostics (no text).</summary>
+    public IReadOnlyList<string> DescribeImeSession()
+    {
+        AutomationElement? menu;
+        lock (_eventLock)
+        {
+            menu = _sessionMenu;
+        }
+        if (menu is null)
+        {
+            return ["ime session: none"];
+        }
+        var lines = new List<string>();
+        try
+        {
+            var list = menu.FindFirstDescendant(cf => cf.ByAutomationId(CandidateContainerIds[2])) ?? menu;
+            var hasSelectionPattern = list.Patterns.Selection.IsSupported;
+            lines.Add($"ime session: menu id={menu.Properties.AutomationId.ValueOrDefault} list selectionPattern={hasSelectionPattern}");
+            var index = 0;
+            foreach (var item in list.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem)))
+            {
+                string Probe(Func<object?> f)
+                {
+                    try { return f()?.ToString() ?? "null"; } catch (Exception e) { return e.GetType().Name; }
+                }
+                lines.Add(
+                    $"  item {index++}: han={ContainsHan(item.Properties.Name.ValueOrDefault ?? "")} " +
+                    $"selItemPattern={Probe(() => item.Patterns.SelectionItem.IsSupported)} " +
+                    $"isSelected={Probe(() => item.Patterns.SelectionItem.PatternOrDefault?.IsSelected.ValueOrDefault)} " +
+                    $"focus={Probe(() => item.Properties.HasKeyboardFocus.ValueOrDefault)} " +
+                    $"offscreen={Probe(() => item.Properties.IsOffscreen.ValueOrDefault)} " +
+                    $"status='{Probe(() => item.Properties.ItemStatus.ValueOrDefault)}' " +
+                    $"rect={Probe(() => item.Properties.BoundingRectangle.ValueOrDefault)}");
+            }
+        }
+        catch (Exception error)
+        {
+            lines.Add($"ime session read failed: {error.GetType().Name}");
+        }
+        return lines;
+    }
+
+    private void EndImeSession(AutomationElement menu)
+    {
+        lock (_eventLock)
+        {
+            if (ReferenceEquals(_sessionMenu, menu))
+            {
+                _sessionMenu = null;
+                _eventItem = null;
+                _selection.Reset();
+            }
+        }
+    }
+
+    /// <summary>Live highlight signals an IME may expose: SelectionItem.IsSelected or keyboard focus.</summary>
+    public static bool HasLiveSelection(AutomationElement item)
+    {
+        try
+        {
+            if (item.Patterns.SelectionItem.TryGetPattern(out var selection) && selection.IsSelected.ValueOrDefault)
+            {
+                return true;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        try
+        {
+            return item.Properties.HasKeyboardFocus.ValueOrDefault;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static int? ListSelectionIndex(AutomationElement list, List<AutomationElement> items)
+    {
+        try
+        {
+            if (!list.Patterns.Selection.TryGetPattern(out var selection))
+            {
+                return null;
+            }
+            var selected = selection.Selection.ValueOrDefault;
+            if (selected is not { Length: > 0 })
+            {
+                return null;
+            }
+            var named = items.Where(i => CleanCandidateText(i.Properties.Name.ValueOrDefault ?? "").Length > 0).ToList();
+            var index = named.FindIndex(i => SafeEquals(i, selected[0]));
+            return index >= 0 ? index : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private CandidateSnapshot? TryReadWindow(IntPtr hwnd)
@@ -374,7 +578,7 @@ public sealed partial class CandidateReader : IDisposable
             {
                 continue;
             }
-            if (selectedIndex < 0 && (IsSelected(item) || (selectedEvidence is not null && item.Equals(selectedEvidence))))
+            if (selectedIndex < 0 && (HasLiveSelection(item) || (selectedEvidence is not null && item.Equals(selectedEvidence))))
             {
                 selectedIndex = texts.Count;
             }
@@ -469,6 +673,7 @@ public sealed partial class CandidateReader : IDisposable
         try
         {
             _selectionHandler?.Dispose();
+            _menuHandler?.Dispose();
         }
         catch (Exception)
         {
