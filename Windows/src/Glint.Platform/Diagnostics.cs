@@ -35,6 +35,7 @@ public static class Diagnostics
                 library.SelectionItem.ElementSelectedEvent,
                 library.SelectionItem.ElementAddedToSelectionEvent,
                 library.Element.MenuOpenedEvent,
+                library.Element.MenuClosedEvent,
                 library.Element.ToolTipOpenedEvent,
             })
             {
@@ -56,13 +57,20 @@ public static class Diagnostics
             Append(_samples, snapshot is null
                 ? $"+{Elapsed()} snapshot: NONE"
                 : $"+{Elapsed()} snapshot: {Redact(snapshot.Text)} via {snapshot.Source} index={snapshot.SelectedIndex} exact={snapshot.SelectionIsExact} of {snapshot.VisibleTexts.Count} items class={snapshot.WindowClass} item={snapshot.ItemRect} window={snapshot.WindowRect}");
+            if (snapshot is not null)
+            {
+                foreach (var line in _reader.DescribeImeSession())
+                {
+                    Append(_samples, "    " + line);
+                }
+            }
         }
 
         public string Finish()
         {
             Sample();
             var report = new StringBuilder();
-            report.AppendLine($"Glint for Windows diagnostics v2  {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            report.AppendLine($"Glint for Windows diagnostics v3  {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             report.AppendLine($"OS: {Environment.OSVersion}  Arch: {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}  App: {typeof(Diagnostics).Assembly.GetName().Version}");
             report.AppendLine($"Foreground PID: {InputContext.ForegroundProcessId()}  Caret: {InputContext.CaretRect()?.ToString() ?? "none"}");
             report.AppendLine($"Reader listens for selection events: {_reader.ListeningForEvents}  Learned classes: {string.Join(", ", _reader.LearnedClasses)}");
@@ -84,7 +92,7 @@ public static class Diagnostics
         private void OnEvent(AutomationElement element, EventId id)
         {
             var count = Interlocked.Increment(ref _eventCount);
-            if (count > 60)
+            if (count > 120)
             {
                 return;
             }

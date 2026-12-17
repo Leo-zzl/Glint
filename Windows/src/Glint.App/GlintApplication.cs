@@ -124,7 +124,7 @@ public sealed class GlintApplication : Application
 
     public async Task ExportDiagnosticsAsync()
     {
-        _tray?.ShowBalloonTip(4000, "Glint 诊断", "请在 8 秒内切到输入框，打几个拼音，并用方向键切换几次候选。", Forms.ToolTipIcon.Info);
+        _tray?.ShowBalloonTip(4000, "Glint 诊断", "请在 10 秒内切到输入框打拼音，然后每隔 1 秒按一次方向键切换候选，共 3～4 次。", Forms.ToolTipIcon.Info);
         string report;
         try
         {
@@ -135,9 +135,9 @@ public sealed class GlintApplication : Application
                 {
                     using var reader = new CandidateReader();
                     using var recording = Glint.Platform.Diagnostics.Start(reader);
-                    for (var i = 0; i < 8; i++)
+                    for (var i = 0; i < 20; i++)
                     {
-                        Thread.Sleep(1000);
+                        Thread.Sleep(500);
                         recording.Sample();
                     }
                     return recording.Finish();
