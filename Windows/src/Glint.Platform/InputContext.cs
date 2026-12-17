@@ -55,4 +55,56 @@ public static class InputContext
             return false;
         }
     }
+
+    /// <summary>
+    /// Tracks whether keyboard focus is in a password field via UIA focus-changed events,
+    /// so the monitor can skip secure input before reading any candidate.
+    /// </summary>
+    public sealed class SecureFocusTracker : IDisposable
+    {
+        private readonly UIA3Automation _automation;
+        private readonly FlaUI.Core.EventHandlers.FocusChangedEventHandlerBase? _handler;
+        private volatile bool _secure;
+
+        public SecureFocusTracker(UIA3Automation automation)
+        {
+            _automation = automation;
+            _secure = IsSecureFieldFocused(automation);
+            try
+            {
+                _handler = automation.RegisterFocusChangedEvent(element =>
+                {
+                    try
+                    {
+                        _secure = element?.Properties.IsPassword.ValueOrDefault ?? false;
+                    }
+                    catch (Exception)
+                    {
+                        _secure = IsSecureFieldFocused(_automation);
+                    }
+                });
+            }
+            catch (Exception)
+            {
+                _handler = null;
+            }
+        }
+
+        /// <summary>True when focus is (or, without events, is polled to be) in a password field.</summary>
+        public bool IsSecure => _handler is null ? IsSecureFieldFocused(_automation) : _secure;
+
+        public void Dispose()
+        {
+            if (_handler is not null)
+            {
+                try
+                {
+                    _automation.UnregisterFocusChangedEvent(_handler);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+    }
 }

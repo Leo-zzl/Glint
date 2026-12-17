@@ -54,7 +54,6 @@ public sealed partial class CandidateReader : IDisposable
     public const string InputHostClass = "Windows.UI.Core.CoreWindow";
 
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMilliseconds(600);
-    private static readonly TimeSpan EventFreshness = TimeSpan.FromSeconds(30);
 
     private readonly UIA3Automation _automation = new();
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
@@ -64,7 +63,6 @@ public sealed partial class CandidateReader : IDisposable
     private readonly object _eventLock = new();
     private AutomationEventHandlerBase? _selectionHandler;
     private AutomationElement? _eventItem;
-    private DateTime _eventTime;
     private DateTime _lastDiscovery = DateTime.MinValue;
     private IntPtr _lastWindow;
 
@@ -176,11 +174,12 @@ public sealed partial class CandidateReader : IDisposable
             return null;
         }
         _lastDiscovery = DateTime.UtcNow;
-        foreach (var hwnd in windows.Where(IsCandidateLikePopup))
+        // Generic app/browser popup classes are rejected before any UIA read, so their
+        // list contents (autocomplete etc.) are never inspected.
+        foreach (var hwnd in windows.Where(h => IsCandidateLikePopup(h) && !IsGenericPopupClass(Native.ClassName(h))))
         {
-            // Unknown windows must expose a real selection and must not be a generic
-            // app/browser popup class, so autocomplete lists are never mistaken for an IME.
-            if (TryReadWindow(hwnd) is { SelectionIsExact: true } snapshot && !IsGenericPopupClass(Native.ClassName(hwnd)))
+            // Unknown windows must expose a real selection to be accepted as an IME.
+            if (TryReadWindow(hwnd) is { SelectionIsExact: true } snapshot)
             {
                 _learnedClasses.Add(Native.ClassName(hwnd));
                 _lastWindow = hwnd;
@@ -234,7 +233,6 @@ public sealed partial class CandidateReader : IDisposable
             lock (_eventLock)
             {
                 _eventItem = element;
-                _eventTime = DateTime.UtcNow;
             }
         }
         catch (Exception)
@@ -265,9 +263,10 @@ public sealed partial class CandidateReader : IDisposable
         AutomationElement? item;
         lock (_eventLock)
         {
-            if (_eventItem is null || DateTime.UtcNow - _eventTime > EventFreshness)
+            // Evidence stays valid while its element is live and on screen (checked below),
+            // however long the user keeps the same candidate highlighted.
+            if (_eventItem is null)
             {
-                _eventItem = null;
                 return null;
             }
             item = _eventItem;

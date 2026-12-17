@@ -28,6 +28,7 @@ public sealed class CandidateMonitor : IDisposable
     private readonly uint _ownPid = (uint)Environment.ProcessId;
     private Thread? _thread;
     private CandidateReader? _reader;
+    private InputContext.SecureFocusTracker? _secureFocus;
     private CancellationTokenSource? _translation;
     private CandidateSnapshot? _lastSnapshot;
     private int _misses;
@@ -60,6 +61,7 @@ public sealed class CandidateMonitor : IDisposable
     private void Run()
     {
         _reader = new CandidateReader();
+        _secureFocus = new InputContext.SecureFocusTracker(_reader.Automation);
         while (!_stop.IsCancellationRequested)
         {
             int interval;
@@ -74,6 +76,7 @@ public sealed class CandidateMonitor : IDisposable
             }
             _stop.Token.WaitHandle.WaitOne(interval);
         }
+        _secureFocus.Dispose();
         _reader.Dispose();
     }
 
@@ -89,6 +92,13 @@ public sealed class CandidateMonitor : IDisposable
         {
             EndSession();
             return PausedIntervalMs;
+        }
+
+        // Secure input is skipped entirely: no candidate is read while a password field has focus.
+        if (_secureFocus?.IsSecure == true)
+        {
+            EndSession();
+            return StableIntervalMs;
         }
 
         var snapshot = _reader.Read();
