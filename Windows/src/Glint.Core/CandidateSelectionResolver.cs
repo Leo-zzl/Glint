@@ -15,6 +15,7 @@ public sealed class CandidateSelectionResolver
 {
     private IReadOnlyList<string> _texts = [];
     private long _listChangedAt = long.MinValue;
+    private long _lastObservedAt = long.MinValue;
     private int _index;
 
     public int Resolve(
@@ -31,10 +32,15 @@ public sealed class CandidateSelectionResolver
         }
         if (!_texts.SequenceEqual(texts))
         {
+            // The list changed at some point after the previous observation, not "now":
+            // an event raised between the two polls may already describe the new list.
+            // On the first observation of a session every event qualifies (events are
+            // cleared when a new candidate session opens).
             _texts = texts.ToList();
-            _listChangedAt = now;
+            _listChangedAt = _lastObservedAt;
             _index = 0;
         }
+        _lastObservedAt = now;
         if (liveSelectedIndex is { } live && live >= 0 && live < texts.Count)
         {
             _index = live;
@@ -51,6 +57,7 @@ public sealed class CandidateSelectionResolver
     {
         _texts = [];
         _listChangedAt = long.MinValue;
+        _lastObservedAt = long.MinValue;
         _index = 0;
     }
 }

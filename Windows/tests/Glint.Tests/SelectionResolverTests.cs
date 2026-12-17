@@ -31,10 +31,27 @@ public class SelectionResolverTests
     public void EventsOlderThanTheListAreIgnored()
     {
         var r = new CandidateSelectionResolver();
-        r.Resolve(ListA, null, 2, 150, 160);
+        Assert.Equal(2, r.Resolve(ListA, null, 2, 150, 160));
         // Typing more pinyin replaces the list; the old event must not carry over.
         Assert.Equal(0, r.Resolve(ListB, null, 2, 150, 300));
         Assert.Equal(1, r.Resolve(ListB, null, 1, 310, 320));
+    }
+
+    [Fact]
+    public void EventBeforeFirstPollIsKept()
+    {
+        var r = new CandidateSelectionResolver();
+        Assert.Equal(2, r.Resolve(ListA, null, 2, 150, 160));
+        Assert.Equal(2, r.Resolve(ListA, null, 2, 150, 200));
+    }
+
+    [Fact]
+    public void EventBetweenPollsDescribingNewListIsKept()
+    {
+        var r = new CandidateSelectionResolver();
+        r.Resolve(ListA, null, null, 0, 100);
+        // List replaced and arrow pressed between the polls at 100 and 140.
+        Assert.Equal(1, r.Resolve(ListB, null, 1, 120, 140));
     }
 
     [Fact]
