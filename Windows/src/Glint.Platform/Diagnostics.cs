@@ -1,105 +1,224 @@
 using System.Text;
 using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.EventHandlers;
+using FlaUI.Core.Identifiers;
+using FlaUI.UIA3;
 
 namespace Glint.Platform;
 
 /// <summary>
-/// Produces a text report describing visible popup windows and their UI Automation
-/// trees while the IME candidate window is open. Used to calibrate candidate readers
+/// Produces a text report describing the IME candidate UI so readers can be calibrated
 /// for IMEs that cannot be verified ahead of time (the Windows analogue of AXCandidateLab).
+/// Start a recording, let the user type pinyin, then call <see cref="Recording.Finish"/>.
 /// </summary>
 public static class Diagnostics
 {
-    public static string Capture(CandidateReader reader, int maxDepth = 7)
+    public sealed class Recording : IDisposable
     {
-        var report = new StringBuilder();
-        report.AppendLine($"Glint for Windows diagnostics  {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        report.AppendLine($"OS: {Environment.OSVersion}  64-bit: {Environment.Is64BitOperatingSystem}  Arch: {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}");
-        report.AppendLine($"Foreground PID: {InputContext.ForegroundProcessId()}  Caret: {InputContext.CaretRect()?.ToString() ?? "none"}");
-        report.AppendLine($"Learned candidate classes: {string.Join(", ", reader.LearnedClasses)}");
+        private readonly CandidateReader _reader;
+        private readonly UIA3Automation _automation = new();
+        private readonly List<AutomationEventHandlerBase> _handlers = [];
+        private readonly StringBuilder _events = new();
+        private readonly StringBuilder _samples = new();
+        private readonly object _lock = new();
+        private readonly DateTime _start = DateTime.UtcNow;
+        private int _eventCount;
 
-        var snapshot = reader.Read();
-        report.AppendLine(snapshot is null
-            ? "Candidate snapshot: NONE"
-            : $"Candidate snapshot: '{snapshot.Text}' index={snapshot.SelectedIndex} of [{string.Join(" | ", snapshot.VisibleTexts)}] class={snapshot.WindowClass} item={snapshot.ItemRect} window={snapshot.WindowRect} vertical={snapshot.IsVertical}");
-        report.AppendLine();
-
-        foreach (var hwnd in Native.VisibleTopLevelWindows())
+        internal Recording(CandidateReader reader)
         {
-            var className = Native.ClassName(hwnd);
-            Native.GetWindowRect(hwnd, out var rect);
-            var ex = Native.ExStyle(hwnd);
-            var style = Native.Style(hwnd);
-            var pid = Native.ProcessId(hwnd);
-            var known = CandidateReader.KnownCandidateClasses.Contains(className);
-            var candidateLike = reader.IsCandidateLikePopup(hwnd);
-            var processName = ProcessName(pid);
-            report.AppendLine(
-                $"HWND 0x{hwnd.ToInt64():X} class='{className}' pid={pid} ({processName}) rect=({rect.Left},{rect.Top},{rect.Width}x{rect.Height}) " +
-                $"style=0x{style:X} ex=0x{ex:X} known={known} popup={candidateLike}");
-            var imeLike = className.Contains("IME", StringComparison.OrdinalIgnoreCase)
-                || className.Contains("Cand", StringComparison.OrdinalIgnoreCase)
-                || processName.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase)
-                || processName.Equals("ctfmon", StringComparison.OrdinalIgnoreCase);
-            if (!known && !candidateLike && !imeLike)
+            _reader = reader;
+            var desktop = _automation.GetDesktop();
+            var library = _automation.EventLibrary;
+            foreach (var id in new[]
             {
-                continue;
+                library.SelectionItem.ElementSelectedEvent,
+                library.SelectionItem.ElementAddedToSelectionEvent,
+                library.Element.MenuOpenedEvent,
+                library.Element.ToolTipOpenedEvent,
+            })
+            {
+                try
+                {
+                    _handlers.Add(desktop.RegisterAutomationEvent(id, TreeScope.Subtree, OnEvent));
+                }
+                catch (Exception error)
+                {
+                    Append(_events, $"register {id.Name} failed: {error.GetType().Name}");
+                }
             }
+        }
+
+        /// <summary>Takes an intermediate snapshot while the user is typing.</summary>
+        public void Sample()
+        {
+            var snapshot = _reader.Read();
+            Append(_samples, snapshot is null
+                ? $"+{Elapsed()} snapshot: NONE"
+                : $"+{Elapsed()} snapshot: '{snapshot.Text}' via {snapshot.Source} index={snapshot.SelectedIndex} exact={snapshot.SelectionIsExact} of [{string.Join(" | ", snapshot.VisibleTexts)}] class={snapshot.WindowClass} item={snapshot.ItemRect} window={snapshot.WindowRect}");
+        }
+
+        public string Finish()
+        {
+            Sample();
+            var report = new StringBuilder();
+            report.AppendLine($"Glint for Windows diagnostics v2  {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            report.AppendLine($"OS: {Environment.OSVersion}  Arch: {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}  App: {typeof(Diagnostics).Assembly.GetName().Version}");
+            report.AppendLine($"Foreground PID: {InputContext.ForegroundProcessId()}  Caret: {InputContext.CaretRect()?.ToString() ?? "none"}");
+            report.AppendLine($"Reader listens for selection events: {_reader.ListeningForEvents}  Learned classes: {string.Join(", ", _reader.LearnedClasses)}");
+            report.AppendLine();
+            report.AppendLine("== Samples ==");
+            lock (_lock)
+            {
+                report.Append(_samples);
+                report.AppendLine();
+                report.AppendLine($"== UIA events ({_eventCount}) ==");
+                report.Append(_events);
+            }
+            report.AppendLine();
+            report.AppendLine("== Windows ==");
+            AppendWindows(report);
+            return report.ToString();
+        }
+
+        private void OnEvent(AutomationElement element, EventId id)
+        {
+            var count = Interlocked.Increment(ref _eventCount);
+            if (count > 60)
+            {
+                return;
+            }
+            var line = new StringBuilder($"+{Elapsed()} {id.Name}: {Describe(element)}");
             try
             {
-                var element = reader.Automation.FromHandle(hwnd);
-                Dump(element, report, 1, maxDepth);
+                var pid = (uint)element.Properties.ProcessId.ValueOrDefault;
+                line.Append($" pid={pid} ({_reader.ProcessName(pid)})");
+                var walker = _automation.TreeWalkerFactory.GetRawViewWalker();
+                var parent = walker.GetParent(element);
+                for (var depth = 1; depth <= 8 && parent is not null; depth++)
+                {
+                    line.Append($"\n        ^{depth} {Describe(parent)}");
+                    parent = walker.GetParent(parent);
+                }
             }
             catch (Exception error)
             {
-                report.AppendLine($"    UIA error: {error.GetType().Name}: {error.Message}");
+                line.Append($" (ancestry failed: {error.GetType().Name})");
+            }
+            Append(_events, line.ToString());
+        }
+
+        private void AppendWindows(StringBuilder report)
+        {
+            foreach (var hwnd in Native.VisibleTopLevelWindows())
+            {
+                var className = Native.ClassName(hwnd);
+                Native.GetWindowRect(hwnd, out var rect);
+                var pid = Native.ProcessId(hwnd);
+                var processName = _reader.ProcessName(pid);
+                var known = CandidateReader.KnownCandidateClasses.Contains(className);
+                var inputHost = _reader.IsInputHostWindow(hwnd);
+                var popup = _reader.IsCandidateLikePopup(hwnd);
+                var imeLike = className.Contains("IME", StringComparison.OrdinalIgnoreCase)
+                    || className.Contains("Cand", StringComparison.OrdinalIgnoreCase)
+                    || processName.Equals("ctfmon", StringComparison.OrdinalIgnoreCase);
+                report.AppendLine(
+                    $"HWND 0x{hwnd.ToInt64():X} class='{className}' pid={pid} ({processName}) rect=({rect.Left},{rect.Top},{rect.Width}x{rect.Height}) " +
+                    $"style=0x{Native.Style(hwnd):X} ex=0x{Native.ExStyle(hwnd):X} known={known} inputHost={inputHost} popup={popup}");
+                if (!known && !inputHost && !popup && !imeLike)
+                {
+                    continue;
+                }
+                try
+                {
+                    // Raw view, deep: XAML content of the input host is several levels down.
+                    var element = _automation.FromHandle(hwnd);
+                    Dump(element, report, 1, inputHost ? 16 : 7, _automation.TreeWalkerFactory.GetRawViewWalker());
+                }
+                catch (Exception error)
+                {
+                    report.AppendLine($"    UIA error: {error.GetType().Name}: {error.Message}");
+                }
             }
         }
-        return report.ToString();
-    }
 
-    private static void Dump(AutomationElement element, StringBuilder report, int depth, int maxDepth)
-    {
-        var indent = new string(' ', depth * 4);
-        string Safe(Func<string?> f)
+        private string Elapsed() => $"{(DateTime.UtcNow - _start).TotalSeconds:F1}s";
+
+        private void Append(StringBuilder target, string line)
         {
-            try { return f() ?? ""; } catch { return "?"; }
+            lock (_lock)
+            {
+                target.AppendLine(line);
+            }
         }
-        var selected = Safe(() => element.Patterns.SelectionItem.PatternOrDefault?.IsSelected.ValueOrDefault.ToString());
-        report.AppendLine(
-            $"{indent}- {Safe(() => element.Properties.ControlType.ValueOrDefault.ToString())} " +
-            $"name='{Safe(() => element.Properties.Name.ValueOrDefault)}' " +
-            $"id='{Safe(() => element.Properties.AutomationId.ValueOrDefault)}' " +
-            $"class='{Safe(() => element.Properties.ClassName.ValueOrDefault)}' " +
-            $"selected={selected} rect={Safe(() => element.Properties.BoundingRectangle.ValueOrDefault.ToString())}");
-        if (depth >= maxDepth)
+
+        public void Dispose()
         {
-            return;
-        }
-        AutomationElement[] children;
-        try
-        {
-            children = element.FindAllChildren();
-        }
-        catch
-        {
-            return;
-        }
-        foreach (var child in children.Take(40))
-        {
-            Dump(child, report, depth + 1, maxDepth);
+            foreach (var handler in _handlers)
+            {
+                try
+                {
+                    handler.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+            }
+            _automation.Dispose();
         }
     }
 
-    private static string ProcessName(uint pid)
+    public static Recording Start(CandidateReader reader) => new(reader);
+
+    private static string Safe(Func<string?> f)
     {
         try
         {
-            return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+            return f() ?? "";
         }
         catch
         {
             return "?";
+        }
+    }
+
+    private static string Describe(AutomationElement element) =>
+        $"{Safe(() => element.Properties.ControlType.ValueOrDefault.ToString())} " +
+        $"name='{Safe(() => element.Properties.Name.ValueOrDefault)?.Replace("\n", " ").Replace("\r", "")}' " +
+        $"id='{Safe(() => element.Properties.AutomationId.ValueOrDefault)}' " +
+        $"class='{Safe(() => element.Properties.ClassName.ValueOrDefault)}' " +
+        $"selected={Safe(() => element.Patterns.SelectionItem.PatternOrDefault?.IsSelected.ValueOrDefault.ToString())} " +
+        $"offscreen={Safe(() => element.Properties.IsOffscreen.ValueOrDefault.ToString())} " +
+        $"rect={Safe(() => element.Properties.BoundingRectangle.ValueOrDefault.ToString())}";
+
+    private static void Dump(AutomationElement element, StringBuilder report, int depth, int maxDepth, FlaUI.Core.ITreeWalker walker)
+    {
+        report.AppendLine($"{new string(' ', depth * 4)}- {Describe(element)}");
+        if (depth >= maxDepth)
+        {
+            return;
+        }
+        AutomationElement? child;
+        try
+        {
+            child = walker.GetFirstChild(element);
+        }
+        catch
+        {
+            return;
+        }
+        var count = 0;
+        while (child is not null && count++ < 60)
+        {
+            Dump(child, report, depth + 1, maxDepth, walker);
+            try
+            {
+                child = walker.GetNextSibling(child);
+            }
+            catch
+            {
+                break;
+            }
         }
     }
 }

@@ -120,7 +120,7 @@ public sealed class SettingsWindow : Window
             "诊断",
             new TextBlock
             {
-                Text = "若输入拼音时没有出现译文：点击按钮后 5 秒内切到任意输入框并打出拼音、保持候选栏打开，Glint 会记录候选窗口结构，用于适配你的输入法。",
+                Text = "若输入拼音时没有出现译文：点击按钮后 8 秒内切到任意输入框，打几个拼音并用方向键切换几次候选，Glint 会记录候选窗口结构，用于适配你的输入法。",
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = Brushes.DimGray,
                 FontSize = 12,

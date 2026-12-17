@@ -124,18 +124,24 @@ public sealed class GlintApplication : Application
 
     public async Task ExportDiagnosticsAsync()
     {
-        if (_monitor?.Reader is not { } reader)
-        {
-            return;
-        }
-        _tray?.ShowBalloonTip(3000, "Glint 诊断", "请在 5 秒内切到输入框并打出拼音，保持候选栏打开。", Forms.ToolTipIcon.Info);
-        await Task.Delay(TimeSpan.FromSeconds(5));
+        _tray?.ShowBalloonTip(4000, "Glint 诊断", "请在 8 秒内切到输入框，打几个拼音，并用方向键切换几次候选。", Forms.ToolTipIcon.Info);
         string report;
         try
         {
-            // Run on an MTA worker: UIA client calls must not run on the UI thread.
+            // UIA client calls must not run on the UI thread; use a dedicated reader so the
+            // monitor's own state is untouched.
             report = await Task.Factory.StartNew(
-                () => Glint.Platform.Diagnostics.Capture(reader),
+                () =>
+                {
+                    using var reader = new CandidateReader();
+                    using var recording = Glint.Platform.Diagnostics.Start(reader);
+                    for (var i = 0; i < 8; i++)
+                    {
+                        Thread.Sleep(1000);
+                        recording.Sample();
+                    }
+                    return recording.Finish();
+                },
                 CancellationToken.None,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default);
