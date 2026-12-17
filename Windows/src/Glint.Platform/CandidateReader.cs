@@ -60,6 +60,7 @@ public sealed partial class CandidateReader : IDisposable
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private readonly HashSet<string> _learnedClasses = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<uint, string> _processNames = new();
+    private readonly HashSet<string> _sourcesWithSelectionEvidence = new();
     private readonly object _eventLock = new();
     private AutomationEventHandlerBase? _selectionHandler;
     private AutomationElement? _eventItem;
@@ -123,29 +124,51 @@ public sealed partial class CandidateReader : IDisposable
     public CandidateSnapshot? Read()
     {
         var windows = Native.VisibleTopLevelWindows();
+        CandidateSnapshot? unverified = null;
 
         if (_lastWindow != IntPtr.Zero && windows.Contains(_lastWindow) && TryReadWindow(_lastWindow) is { } cached)
         {
-            return cached;
-        }
-        _lastWindow = IntPtr.Zero;
-
-        foreach (var hwnd in windows)
-        {
-            var className = Native.ClassName(hwnd);
-            var candidateHost = KnownCandidateClasses.Contains(className)
-                || _learnedClasses.Contains(className)
-                || (className == InputHostClass && IsInputHostWindow(hwnd));
-            if (candidateHost && TryReadWindow(hwnd) is { } snapshot)
+            if (cached.SelectionIsExact)
             {
+                return cached;
+            }
+            unverified = cached;
+        }
+        else
+        {
+            _lastWindow = IntPtr.Zero;
+            foreach (var hwnd in windows)
+            {
+                var className = Native.ClassName(hwnd);
+                var candidateHost = KnownCandidateClasses.Contains(className)
+                    || _learnedClasses.Contains(className)
+                    || (className == InputHostClass && IsInputHostWindow(hwnd));
+                if (!candidateHost || TryReadWindow(hwnd) is not { } snapshot)
+                {
+                    continue;
+                }
                 _lastWindow = hwnd;
-                return snapshot;
+                if (snapshot.SelectionIsExact)
+                {
+                    return snapshot;
+                }
+                unverified = snapshot;
+                break;
             }
         }
 
+        // A selection event is verifiable highlight evidence: prefer it over any guess.
         if (ReadFromSelectionEvent() is { } fromEvent)
         {
             return fromEvent;
+        }
+
+        if (unverified is not null)
+        {
+            // Only an IME that has never exposed its highlight may fall back to the first
+            // candidate (its default highlight). Once a source has shown real selection
+            // state, an unverified reading is ambiguous and is dropped instead of guessed.
+            return _sourcesWithSelectionEvidence.Contains(SourceKey(unverified)) ? null : unverified;
         }
 
         if (DateTime.UtcNow - _lastDiscovery < DiscoveryInterval)
@@ -166,6 +189,8 @@ public sealed partial class CandidateReader : IDisposable
         }
         return null;
     }
+
+    private static string SourceKey(CandidateSnapshot snapshot) => $"{snapshot.ProcessId}|{snapshot.WindowClass}";
 
     public bool IsCandidateLikePopup(IntPtr hwnd)
     {
@@ -260,7 +285,7 @@ public sealed partial class CandidateReader : IDisposable
                 return null;
             }
             var container = FindContainerAncestor(list) ?? list;
-            return BuildSnapshot(container, list, (uint)item.Properties.ProcessId.ValueOrDefault, "event", null);
+            return BuildSnapshot(container, list, (uint)item.Properties.ProcessId.ValueOrDefault, "event", null, item);
         }
         catch (Exception)
         {
@@ -328,7 +353,8 @@ public sealed partial class CandidateReader : IDisposable
         AutomationElement searchRoot,
         uint pid,
         string source,
-        ScreenRect? windowRectOverride)
+        ScreenRect? windowRectOverride,
+        AutomationElement? selectedEvidence = null)
     {
         var items = searchRoot
             .FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem))
@@ -349,7 +375,7 @@ public sealed partial class CandidateReader : IDisposable
             {
                 continue;
             }
-            if (selectedIndex < 0 && IsSelected(item))
+            if (selectedIndex < 0 && (IsSelected(item) || (selectedEvidence is not null && item.Equals(selectedEvidence))))
             {
                 selectedIndex = texts.Count;
             }
@@ -385,6 +411,11 @@ public sealed partial class CandidateReader : IDisposable
                 : Union(rects);
         }
         var vertical = rects.Count > 1 && Math.Abs(rects[1].Y - rects[0].Y) > Math.Abs(rects[1].X - rects[0].X);
+        var className = container.Properties.ClassName.ValueOrDefault ?? "";
+        if (exact)
+        {
+            _sourcesWithSelectionEvidence.Add($"{pid}|{className}");
+        }
         return new CandidateSnapshot(
             texts[selectedIndex],
             texts,
@@ -392,7 +423,7 @@ public sealed partial class CandidateReader : IDisposable
             rects[selectedIndex],
             windowRect,
             pid,
-            container.Properties.ClassName.ValueOrDefault ?? "",
+            className,
             vertical,
             exact,
             source);

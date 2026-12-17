@@ -55,7 +55,7 @@ public static class Diagnostics
             var snapshot = _reader.Read();
             Append(_samples, snapshot is null
                 ? $"+{Elapsed()} snapshot: NONE"
-                : $"+{Elapsed()} snapshot: '{snapshot.Text}' via {snapshot.Source} index={snapshot.SelectedIndex} exact={snapshot.SelectionIsExact} of [{string.Join(" | ", snapshot.VisibleTexts)}] class={snapshot.WindowClass} item={snapshot.ItemRect} window={snapshot.WindowRect}");
+                : $"+{Elapsed()} snapshot: {Redact(snapshot.Text)} via {snapshot.Source} index={snapshot.SelectedIndex} exact={snapshot.SelectionIsExact} of {snapshot.VisibleTexts.Count} items class={snapshot.WindowClass} item={snapshot.ItemRect} window={snapshot.WindowRect}");
         }
 
         public string Finish()
@@ -184,12 +184,33 @@ public static class Diagnostics
 
     private static string Describe(AutomationElement element) =>
         $"{Safe(() => element.Properties.ControlType.ValueOrDefault.ToString())} " +
-        $"name='{Safe(() => element.Properties.Name.ValueOrDefault)?.Replace("\n", " ").Replace("\r", "")}' " +
+        $"name={Redact(Safe(() => element.Properties.Name.ValueOrDefault))} " +
         $"id='{Safe(() => element.Properties.AutomationId.ValueOrDefault)}' " +
         $"class='{Safe(() => element.Properties.ClassName.ValueOrDefault)}' " +
         $"selected={Safe(() => element.Patterns.SelectionItem.PatternOrDefault?.IsSelected.ValueOrDefault.ToString())} " +
         $"offscreen={Safe(() => element.Properties.IsOffscreen.ValueOrDefault.ToString())} " +
         $"rect={Safe(() => element.Properties.BoundingRectangle.ValueOrDefault.ToString())}";
+
+    /// <summary>
+    /// Describes a UIA name by shape only (length, scripts, numeric prefix), never its text:
+    /// diagnostics must not become an on-disk record of what the user typed.
+    /// </summary>
+    public static string Redact(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return "<empty>";
+        }
+        if (text == "?")
+        {
+            return "<unreadable>";
+        }
+        var han = CandidateReader.ContainsHan(text);
+        var latin = text.Any(c => c < 128 && char.IsLetter(c));
+        var digitPrefix = char.IsDigit(text.TrimStart().FirstOrDefault());
+        var lines = text.Count(c => c == '\n') + 1;
+        return $"<len={text.Length} han={han} latin={latin} digitPrefix={digitPrefix} lines={lines}>";
+    }
 
     private static void Dump(AutomationElement element, StringBuilder report, int depth, int maxDepth, FlaUI.Core.ITreeWalker walker)
     {

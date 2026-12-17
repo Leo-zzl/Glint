@@ -13,6 +13,7 @@ public sealed class SettingsWindow : Window
     private readonly GlintApplication _app;
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock _languageNote = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.DimGray, FontSize = 12 };
+    private readonly CheckBox _enabled = new() { Content = "启用 Glint" };
     private bool _loading;
 
     public SettingsWindow(GlintApplication app)
@@ -50,9 +51,9 @@ public sealed class SettingsWindow : Window
         });
         root.Children.Add(_status);
 
-        var enabled = new CheckBox { Content = "启用 Glint", IsChecked = s.Enabled };
-        enabled.Click += (_, _) => Update(x => x.Enabled = enabled.IsChecked == true);
-        root.Children.Add(Section("通用", enabled, LaunchAtLoginBox()));
+        _enabled.IsChecked = s.Enabled;
+        _enabled.Click += (_, _) => Update(x => x.Enabled = _enabled.IsChecked == true);
+        root.Children.Add(Section("通用", _enabled, LaunchAtLoginBox()));
 
         var language = new ComboBox { Width = 200 };
         foreach (var target in Enum.GetValues<TranslationTarget>())
@@ -173,6 +174,8 @@ public sealed class SettingsWindow : Window
     public void Refresh()
     {
         var s = _app.Settings;
+        // The tray can pause/resume while this window exists; keep the checkbox in sync.
+        _enabled.IsChecked = s.Enabled;
         _status.Text = _app.StatusText;
         _languageNote.Text = s.Target == TranslationTarget.English
             ? "英语使用内置 CC-CEDICT 与 ECDICT 词典，离线可用。短句翻译需要本地模型（后续版本）。"
