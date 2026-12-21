@@ -174,6 +174,11 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
             {
                 return $"测试失败（{SystemProxy.Describe(chat.Options.BaseUrl)}）：{error.Message}";
             }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // The settings window must never crash on an odd server reply.
+                return $"测试失败：{error.GetType().Name}";
+            }
         }
     }
 

@@ -196,4 +196,18 @@ public class InferenceTests
         var fresh = await memo.GetOrAddAsync("k", () => Task.FromResult<TranslationResult?>(new TranslationResult("new model")));
         Assert.Equal("new model", fresh?.Text);
     }
+
+    [Theory]
+    [InlineData("{\"choices\":[]}")]
+    [InlineData("{\"choices\":{}}")]
+    [InlineData("[1,2]")]
+    [InlineData("{\"choices\":[\"x\"]}")]
+    public async Task UnexpectedShapeIsAReadableError(string body)
+    {
+        var handler = new FakeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        var options = TranslationProviders.Options(TranslationProvider.Custom, new Uri("http://127.0.0.1:1234/v1"), "m", null);
+        using var engine = new ChatCompletionTranslationEngine(options, handler);
+
+        await Assert.ThrowsAsync<TranslationEngineException>(() => engine.TranslateAsync(Sentence("今天天气不错")));
+    }
 }

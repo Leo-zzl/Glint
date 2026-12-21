@@ -176,14 +176,20 @@ public sealed class ChatCompletionTranslationEngine : ITranslationEngine, IDispo
         try
         {
             var root = JsonNode.Parse(json);
-            var choice = root?["choices"]?[0];
-            var finish = choice?["finish_reason"];
+            if (root is not JsonObject obj
+                || !obj.TryGetPropertyValue("choices", out var choices)
+                || choices is not JsonArray { Count: > 0 } list
+                || list[0] is not JsonObject choice)
+            {
+                throw new TranslationEngineException("服务返回的内容不是 chat/completions 格式");
+            }
+            var finish = choice["finish_reason"];
             if (finish?.GetValueKind() == JsonValueKind.String && finish.GetValue<string>() == "length")
             {
                 // A cut-off sentence must never be shown or cached as a translation.
                 throw new TranslationEngineException("译文超出长度上限被截断");
             }
-            var content = choice?["message"]?["content"];
+            var content = choice["message"] is JsonObject message ? message["content"] : null;
             return content?.GetValueKind() == JsonValueKind.String ? content.GetValue<string>() : null;
         }
         catch (JsonException error)
