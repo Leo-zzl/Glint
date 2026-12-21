@@ -44,6 +44,11 @@ public sealed class LlamaServerHost : IDisposable
         {
             return "找不到模型文件（.gguf）";
         }
+        if (!IsPortFree(port))
+        {
+            // Another server on this port would answer /health and be mistaken for ours.
+            return $"端口 {port} 已被其他程序占用，请换一个端口";
+        }
         var threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
         var info = new ProcessStartInfo(serverPath)
         {
@@ -100,7 +105,10 @@ public sealed class LlamaServerHost : IDisposable
                 using var response = await http.GetAsync($"http://127.0.0.1:{port}/health", cancellationToken);
                 if (response.IsSuccessStatusCode)
                 {
-                    return null;
+                    // Our process must still be alive: a listener that answered while it failed
+                    // to bind is someone else's server.
+                    await Task.Delay(300, cancellationToken);
+                    return _process is { HasExited: false } ? null : $"端口 {port} 已被其他程序占用，请换一个端口";
                 }
             }
             catch (HttpRequestException)
@@ -112,6 +120,22 @@ public sealed class LlamaServerHost : IDisposable
             await Task.Delay(500, cancellationToken);
         }
         return "等待本地模型加载超时";
+    }
+
+    private static bool IsPortFree(int port)
+    {
+        try
+        {
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port);
+            listener.Server.ExclusiveAddressUse = true;
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return false;
+        }
     }
 
     public void Stop()
