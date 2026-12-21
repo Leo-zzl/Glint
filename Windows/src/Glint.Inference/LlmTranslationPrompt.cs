@@ -7,8 +7,37 @@ namespace Glint.Inference;
 /// Prompt and output cleanup for chat models. Ports MLXTranslationEngine.qwenSystemPrompt
 /// and MLXTranslationEngine.clean from the macOS app so every model sees the same contract.
 /// </summary>
+public enum PromptStyle
+{
+    /// <summary>System instruction plus the candidate as the user message (general chat models).</summary>
+    Instruction,
+    /// <summary>Google TranslateGemma: one user message in its own translator template, no system message.</summary>
+    TranslateGemma,
+}
+
 public static class LlmTranslationPrompt
 {
+    public static PromptStyle StyleFor(string model) =>
+        model.Contains("translategemma", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("translate-gemma", StringComparison.OrdinalIgnoreCase)
+            ? PromptStyle.TranslateGemma
+            : PromptStyle.Instruction;
+
+    /// <summary>
+    /// TranslateGemma's own prompt format: source and target named with their language codes,
+    /// an instruction to output only the translation, then two blank lines and the text.
+    /// </summary>
+    public static string TranslateGemma(string input, TranslationTarget target)
+    {
+        var language = target.EnglishDisplayName();
+        var code = target.Code();
+        return $"You are a professional Chinese (zh-Hans) to {language} ({code}) translator. "
+            + $"Your goal is to accurately convey the meaning and nuances of the original Chinese text "
+            + $"while adhering to {language} grammar, vocabulary, and cultural sensitivities.\n"
+            + $"Produce only the {language} translation, without any additional explanations or commentary. "
+            + $"Please translate the following Chinese text into {language}:\n\n\n{input}";
+    }
+
     public static string System(TranslationTarget target) =>
         $"""
         You translate Chinese into natural {target.EnglishDisplayName()} for a typing companion.
