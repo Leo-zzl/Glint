@@ -40,6 +40,11 @@ public sealed class SettingsWindow : Window
     };
     private Button? _testButton;
     private UIElement? _apiKeyRow;
+    private UIElement? _fallbackRow;
+    private readonly ComboBox _fallback = new() { Width = 260 };
+    private readonly TextBlock _fallbackHint = Hint(
+        "在线接口出错或 8 秒内没有响应时，改用本机 Ollama 翻译，并在 60 秒内直接使用本机模型；两者都不可用就不显示译文。"
+        + "Ollama 地址和模型沿用“本地 Ollama 模型”里保存的设置，默认 127.0.0.1:11434、translategemma:4b。");
     private readonly TextBlock _ollamaHint = Hint(
         "先安装 Ollama（ollama.com），在命令行运行 ollama pull translategemma:4b 下载模型（约 3.3 GB）。"
         + "Glint 会用 TranslateGemma 专用的翻译提示词，候选词不出本机。模型名可以换成 translategemma:12b 等。");
@@ -186,6 +191,11 @@ public sealed class SettingsWindow : Window
         _apiKeyRow = Row("API Key", _apiKey);
         _remotePanel.Children.Add(_apiKeyRow);
         _remotePanel.Children.Add(_apiKeyNote);
+        _fallback.Items.Add(new ComboBoxItem { Content = "不使用（直接不显示译文）", Tag = TranslationProvider.None });
+        _fallback.Items.Add(new ComboBoxItem { Content = "本地 Ollama（translategemma:4b）", Tag = TranslationProvider.Ollama });
+        _fallbackRow = Row("在线不可用时改用", _fallback);
+        _remotePanel.Children.Add(_fallbackRow);
+        _remotePanel.Children.Add(_fallbackHint);
         _remotePanel.Children.Add(_privacyNote);
 
         var save = new Button { Content = "保存并应用", Padding = new Thickness(12, 4, 12, 4) };
@@ -226,6 +236,9 @@ public sealed class SettingsWindow : Window
         _apiKeyRow?.SetValue(VisibilityProperty, remote);
         _apiKeyNote.Visibility = remote;
         _privacyNote.Visibility = remote;
+        _fallbackRow?.SetValue(VisibilityProperty, remote);
+        _fallbackHint.Visibility = remote;
+        _fallback.SelectedIndex = s.FallbackProvider == TranslationProvider.Ollama ? 1 : 0;
         _ollamaHint.Visibility = provider == TranslationProvider.Ollama ? Visibility.Visible : Visibility.Collapsed;
         _testButton?.SetValue(IsEnabledProperty, provider != TranslationProvider.None);
         _modelTest.Text = "";
@@ -257,6 +270,10 @@ public sealed class SettingsWindow : Window
         draft.LlamaModelPath = _llamaModel.Text.Trim().Trim('"');
         draft.LlamaPort = int.TryParse(_llamaPort.Text, out var port) ? port : TranslationProviders.DefaultLlamaPort;
         draft.LlamaExternalUrl = _llamaUrl.Text.Trim();
+        if (provider.IsRemote())
+        {
+            draft.FallbackProvider = _fallback.SelectedItem is ComboBoxItem { Tag: TranslationProvider fallback } ? fallback : TranslationProvider.None;
+        }
         if (provider == TranslationProvider.LocalLlama)
         {
             draft.Endpoints[TranslationProvider.LocalLlama.ToString()] = new RemoteEndpoint
@@ -282,6 +299,7 @@ public sealed class SettingsWindow : Window
     private static void CopyModelSettings(AppSettings from, AppSettings to)
     {
         to.Provider = from.Provider;
+        to.FallbackProvider = from.FallbackProvider;
         to.LlamaServerPath = from.LlamaServerPath;
         to.LlamaModelPath = from.LlamaModelPath;
         to.LlamaPort = from.LlamaPort;

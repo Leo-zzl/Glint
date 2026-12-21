@@ -103,11 +103,30 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         if (!startLocalServer)
         {
             Volatile.Write(ref _ready, Task.FromResult(true));
+            ChatCompletionTranslationEngine? warm = provider == TranslationProvider.Ollama ? engine as ChatCompletionTranslationEngine : null;
+            if (HasFallback(settings) && engine is ChatCompletionTranslationEngine)
+            {
+                var (backup, backupStatus) = Build(FallbackSettings(settings), out _);
+                if (backup is ChatCompletionTranslationEngine ollama)
+                {
+                    engine = new FallbackTranslationEngine(
+                        engine,
+                        ollama,
+                        TimeSpan.FromSeconds(60),
+                        reason => SetStatus($"在线模型不可用（{reason}），已改用本地 Ollama"));
+                    status += " · 不可用时改用本地 Ollama";
+                    warm = ollama;
+                }
+                else
+                {
+                    status += $" · 备用 Ollama 未启用：{backupStatus}";
+                }
+            }
             Swap(engine);
             SetStatus(status);
-            if (provider == TranslationProvider.Ollama && engine is ChatCompletionTranslationEngine ollama)
+            if (warm is not null)
             {
-                WarmUp(ollama, settings.Target, status);
+                WarmUp(warm, engine, settings.Target, status);
             }
             return;
         }
@@ -151,6 +170,17 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         {
             return "未选择翻译模型。";
         }
+        var primary = await TestOneAsync(settings);
+        if (!HasFallback(settings))
+        {
+            return primary;
+        }
+        var backup = await TestOneAsync(FallbackSettings(settings));
+        return $"{primary}\n备用本地 Ollama：{backup}";
+    }
+
+    private async Task<string> TestOneAsync(AppSettings settings)
+    {
         var (engine, status) = Build(settings, out var managed);
         if (managed && !await Volatile.Read(ref _ready))
         {
@@ -184,6 +214,17 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                 return $"测试失败：{error.GetType().Name}";
             }
         }
+    }
+
+    private static bool HasFallback(AppSettings settings) =>
+        settings.Provider.IsRemote() && settings.FallbackProvider == TranslationProvider.Ollama;
+
+    private static AppSettings FallbackSettings(AppSettings settings)
+    {
+        var copy = settings.Clone();
+        copy.Provider = TranslationProvider.Ollama;
+        copy.FallbackProvider = TranslationProvider.None;
+        return copy;
     }
 
     private static (ITranslationEngine Engine, string Status) Build(AppSettings settings, out bool startLocalServer)
@@ -251,27 +292,32 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                     return (UnavailableTranslationEngine.Instance, "请填写模型名称");
                 }
                 var options = TranslationProviders.Options(provider, uri, model, apiKey);
+                if (HasFallback(settings))
+                {
+                    // With a local fallback, give up on a slow online service sooner.
+                    options = options with { Timeout = TimeSpan.FromSeconds(8) };
+                }
                 return (new ChatCompletionTranslationEngine(options), $"已启用 {provider.DisplayName()}（{uri.Host}）");
             }
         }
     }
 
     /// <summary>Loads the Ollama model in the background so the first real candidate is fast.</summary>
-    private void WarmUp(ChatCompletionTranslationEngine engine, TranslationTarget target, string readyStatus)
+    private void WarmUp(ChatCompletionTranslationEngine engine, ITranslationEngine owner, TranslationTarget target, string readyStatus)
     {
         _ = Task.Run(async () =>
         {
             try
             {
                 await engine.CompleteAsync("你好", target, CancellationToken.None);
-                if (ReferenceEquals(Volatile.Read(ref _engine), engine))
+                if (ReferenceEquals(Volatile.Read(ref _engine), owner))
                 {
                     SetStatus($"{readyStatus} · 模型已加载");
                 }
             }
             catch (TranslationEngineException error)
             {
-                if (ReferenceEquals(Volatile.Read(ref _engine), engine))
+                if (ReferenceEquals(Volatile.Read(ref _engine), owner))
                 {
                     SetStatus($"Ollama 未就绪：{error.Message}。请确认 Ollama 正在运行，并已执行 ollama pull {engine.Options.Model}");
                 }
@@ -316,6 +362,9 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
             s.LlamaPort,
             s.LlamaExternalUrl.Trim(),
             s.Endpoint(TranslationProvider.LocalLlama).Model.Trim(),
+            s.FallbackProvider,
+            s.Endpoint(TranslationProvider.Ollama).BaseUrl.Trim(),
+            s.Endpoint(TranslationProvider.Ollama).Model.Trim(),
             endpoint.BaseUrl.Trim(),
             endpoint.Model.Trim(),
             endpoint.ProtectedApiKey);

@@ -29,6 +29,10 @@ public sealed class AppSettings
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public TranslationProvider Provider { get; set; } = TranslationProvider.None;
 
+    /// <summary>Used when an online provider fails or times out; only None or Ollama.</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public TranslationProvider FallbackProvider { get; set; } = TranslationProvider.None;
+
     public string LlamaServerPath { get; set; } = "";
     public string LlamaModelPath { get; set; } = "";
     public int LlamaPort { get; set; } = TranslationProviders.DefaultLlamaPort;
@@ -99,6 +103,10 @@ public sealed class AppSettings
         if (!Enum.IsDefined(Provider))
         {
             Provider = TranslationProvider.None;
+        }
+        if (FallbackProvider != TranslationProvider.Ollama)
+        {
+            FallbackProvider = TranslationProvider.None;
         }
         if (TranslationTargetExtensions.FromCode(TargetLanguage) is null)
         {
