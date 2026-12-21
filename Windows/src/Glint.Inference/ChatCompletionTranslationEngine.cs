@@ -62,6 +62,9 @@ public sealed class ChatCompletionTranslationEngine : ITranslationEngine, IDispo
                 // Remote services go through the Windows system proxy (Settings > Network >
                 // Proxy, including PAC/auto-detect); a local server never does.
                 UseProxy = !options.IsLoopback,
+                // Never follow redirects: a local server must not bounce candidates off this
+                // computer, and chat APIs have no reason to redirect a POST.
+                AllowAutoRedirect = false,
                 Proxy = options.IsLoopback ? null : SystemProxy.Create(),
                 // Corporate proxies usually want the signed-in Windows account.
                 DefaultProxyCredentials = CredentialCache.DefaultCredentials,
