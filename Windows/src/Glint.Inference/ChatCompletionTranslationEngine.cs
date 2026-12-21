@@ -20,7 +20,7 @@ public sealed record ChatTranslationOptions
     /// <summary>Null leaves the provider default (some reasoning models reject a temperature).</summary>
     public double? Temperature { get; init; } = 0;
 
-    public int MaxTokens { get; init; } = 256;
+    public int MaxTokens { get; init; } = 512;
 
     /// <summary>Provider-specific fields merged into the request body.</summary>
     public IReadOnlyDictionary<string, JsonNode?> ExtraBody { get; init; } = new Dictionary<string, JsonNode?>();
@@ -170,7 +170,14 @@ public sealed class ChatCompletionTranslationEngine : ITranslationEngine, IDispo
         try
         {
             var root = JsonNode.Parse(json);
-            var content = root?["choices"]?[0]?["message"]?["content"];
+            var choice = root?["choices"]?[0];
+            var finish = choice?["finish_reason"];
+            if (finish?.GetValueKind() == JsonValueKind.String && finish.GetValue<string>() == "length")
+            {
+                // A cut-off sentence must never be shown or cached as a translation.
+                throw new TranslationEngineException("译文超出长度上限被截断");
+            }
+            var content = choice?["message"]?["content"];
             return content?.GetValueKind() == JsonValueKind.String ? content.GetValue<string>() : null;
         }
         catch (JsonException error)

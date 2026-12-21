@@ -63,7 +63,12 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         var key = ConfigKey(settings);
         lock (_lock)
         {
-            if (key == _configKey)
+            // Same settings again is a no-op, except that a managed server that failed to start
+            // or has exited is retried (e.g. after freeing its port).
+            var managedDown = settings.Provider == TranslationProvider.LocalLlama
+                && !string.IsNullOrWhiteSpace(settings.LlamaServerPath)
+                && (!_llama.IsRunning || _ready is { IsCompleted: true, Result: false });
+            if (key == _configKey && !managedDown)
             {
                 return;
             }

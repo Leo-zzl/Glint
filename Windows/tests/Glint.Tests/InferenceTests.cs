@@ -169,4 +169,31 @@ public class InferenceTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstTask);
         Assert.Equal("second", (await secondTask)?.Text);
     }
+
+    [Fact]
+    public async Task TruncatedReplyIsRejected()
+    {
+        var handler = new FakeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"The meeting was moved to\"}}]}"),
+        });
+        var options = TranslationProviders.Options(TranslationProvider.Custom, new Uri("http://127.0.0.1:1234/v1"), "m", null);
+        using var engine = new ChatCompletionTranslationEngine(options, handler);
+
+        await Assert.ThrowsAsync<TranslationEngineException>(() => engine.TranslateAsync(Sentence("会议改到明天下午三点了")));
+    }
+
+    [Fact]
+    public async Task MemoDropsResultsStartedBeforeClear()
+    {
+        var memo = new TranslationMemo();
+        var gate = new TaskCompletionSource<TranslationResult?>();
+        var pending = memo.GetOrAddAsync("k", () => gate.Task);
+        memo.Clear();
+        gate.SetResult(new TranslationResult("old model"));
+        Assert.Equal("old model", (await pending)?.Text);
+
+        var fresh = await memo.GetOrAddAsync("k", () => Task.FromResult<TranslationResult?>(new TranslationResult("new model")));
+        Assert.Equal("new model", fresh?.Text);
+    }
 }

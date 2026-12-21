@@ -11,6 +11,8 @@ public sealed class TranslationMemo
     private readonly LinkedList<(string Key, TranslationResult? Value)> _order = new();
     private readonly Dictionary<string, LinkedListNode<(string Key, TranslationResult? Value)>> _entries = new();
     private readonly Dictionary<string, (Task<TranslationResult?> Task, CancellationToken Token)> _inflight = new();
+    // Bumped by Clear(): results of requests started before a settings change are dropped.
+    private long _generation;
 
     public TranslationMemo(int capacity = 512)
     {
@@ -36,8 +38,10 @@ public sealed class TranslationMemo
         {
             Task<TranslationResult?> task;
             bool owned;
+            long generation;
             lock (_lock)
             {
+                generation = _generation;
                 if (_entries.TryGetValue(key, out var node))
                 {
                     _order.Remove(node);
@@ -65,7 +69,10 @@ public sealed class TranslationMemo
                     // the next time the same candidate settles.
                     lock (_lock)
                     {
-                        Store(key, value);
+                        if (generation == _generation)
+                        {
+                            Store(key, value);
+                        }
                     }
                 }
                 return value;
@@ -91,8 +98,10 @@ public sealed class TranslationMemo
     {
         lock (_lock)
         {
+            _generation++;
             _order.Clear();
             _entries.Clear();
+            _inflight.Clear();
         }
     }
 
