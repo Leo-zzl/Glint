@@ -13,8 +13,11 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
     public const string SampleSentence = "今天天气不错，我们去公园散步吧。";
 
     private readonly Action _statusChanged;
-    private readonly Action<TranslationProvider>? _providerWorked;
-    private volatile int _primaryProvider;
+    private readonly Action<TranslationProvider, AppSettings>? _providerWorked;
+    /// <summary>The settings the current engine was built from, and the provider it represents.</summary>
+    private sealed record Applied(TranslationProvider Primary, AppSettings Settings);
+
+    private Applied? _applied;
     private int _reportedWorking;
     private readonly LlamaServerHost _llama = new();
     private readonly object _lock = new();
@@ -25,7 +28,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
     private CancellationTokenSource? _startup;
     private string _status = "";
 
-    public ModelTranslationService(Action statusChanged, Action<TranslationProvider>? providerWorked = null)
+    public ModelTranslationService(Action statusChanged, Action<TranslationProvider, AppSettings>? providerWorked = null)
     {
         _statusChanged = statusChanged;
         _providerWorked = providerWorked;
@@ -47,12 +50,17 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
             return null;
         }
         var engine = Volatile.Read(ref _engine);
+        var applied = Volatile.Read(ref _applied);
         try
         {
             var result = await engine.TranslateAsync(request, cancellationToken);
-            if (result is not null && ReferenceEquals(Volatile.Read(ref _engine), engine))
+            // Only credit the configuration that actually answered: a settings change during the
+            // request swaps both the engine and the snapshot.
+            if (result is not null && applied is not null
+                && ReferenceEquals(Volatile.Read(ref _engine), engine)
+                && ReferenceEquals(Volatile.Read(ref _applied), applied))
             {
-                ReportWorking(engine);
+                ReportWorking(engine, applied);
             }
             return result;
         }
@@ -67,17 +75,17 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
     }
 
     /// <summary>Marks the engine that answered as verified, once per engine configuration.</summary>
-    private void ReportWorking(ITranslationEngine engine)
+    private void ReportWorking(ITranslationEngine engine, Applied applied)
     {
         var provider = engine is FallbackTranslationEngine { LastUsedFallback: true }
             ? TranslationProvider.Ollama
-            : (TranslationProvider)_primaryProvider;
+            : applied.Primary;
         var bit = 1 << (int)provider;
         if (provider == TranslationProvider.None || (Interlocked.Or(ref _reportedWorking, bit) & bit) != 0)
         {
             return;
         }
-        _providerWorked?.Invoke(provider);
+        _providerWorked?.Invoke(provider, applied.Settings);
     }
 
     /// <summary>
@@ -117,7 +125,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         _startup = null;
 
         var provider = settings.Provider;
-        _primaryProvider = (int)provider;
+        var primary = provider;
         Interlocked.Exchange(ref _reportedWorking, 0);
         if (provider != TranslationProvider.LocalLlama || string.IsNullOrWhiteSpace(settings.LlamaServerPath))
         {
@@ -138,7 +146,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                     // go straight to the local backup instead of showing nothing.
                     engine = ollama;
                     status = $"在线模型不可用（{status}），已改用本地 Ollama";
-                    _primaryProvider = (int)TranslationProvider.Ollama;
+                    primary = TranslationProvider.Ollama;
                     warm = ollama;
                 }
                 else if (backup is ChatCompletionTranslationEngine local)
@@ -156,6 +164,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                     status += $" · 备用 Ollama 未启用：{backupStatus}";
                 }
             }
+            Volatile.Write(ref _applied, new Applied(primary, settings));
             Swap(engine);
             SetStatus(status);
             if (warm is not null)
@@ -167,6 +176,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
 
         var readiness = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Volatile.Write(ref _ready, readiness.Task);
+        Volatile.Write(ref _applied, new Applied(primary, settings));
         Swap(engine);
         SetStatus(status);
         var port = settings.LlamaPort;

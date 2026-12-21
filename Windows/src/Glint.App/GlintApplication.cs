@@ -78,7 +78,7 @@ public sealed class GlintApplication : Application
         _dictionaries = BundledDictionaries.Load(appDirectory);
         _models = new ModelTranslationService(
             () => Dispatcher.BeginInvoke(() => _window?.Refresh()),
-            provider => Dispatcher.BeginInvoke(() => MarkProviders(Settings, new Dictionary<TranslationProvider, bool> { [provider] = true })));
+            (provider, applied) => Dispatcher.BeginInvoke(() => MarkProviders(applied, new Dictionary<TranslationProvider, bool> { [provider] = true })));
         _models.Apply(Settings);
         _router = new SmartRouter(_dictionaries.Router, _models, _dictionaries.PartOfSpeech);
 
