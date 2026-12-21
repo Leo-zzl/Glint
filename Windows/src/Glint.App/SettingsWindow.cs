@@ -317,11 +317,30 @@ public sealed class SettingsWindow : Window
                 BaseUrl = _baseUrl.Text.Trim(),
                 Model = _model.Text.Trim(),
                 ProtectedApiKey = !provider.IsRemote() ? ""
-                    : _apiKey.Password.Length > 0 ? SecretProtector.Protect(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
+                    : _apiKey.Password.Length > 0 ? ProtectKey(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
             };
         }
         return draft;
     }
+
+    /// <summary>
+    /// DPAPI ciphertext differs on every call, and the "verified" mark is tied to the stored
+    /// ciphertext, so the same typed key must encrypt to the same value for the test and the save.
+    /// Only a hash of the typed key is kept to recognise it.
+    /// </summary>
+    private string ProtectKey(string plain)
+    {
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plain)));
+        if (_lastProtected is { } last && last.Hash == hash)
+        {
+            return last.Cipher;
+        }
+        var cipher = SecretProtector.Protect(plain);
+        _lastProtected = (hash, cipher);
+        return cipher;
+    }
+
+    private (string Hash, string Cipher)? _lastProtected;
 
     private static void CopyModelSettings(AppSettings from, AppSettings to)
     {

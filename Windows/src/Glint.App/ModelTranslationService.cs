@@ -129,18 +129,27 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         {
             Volatile.Write(ref _ready, Task.FromResult(true));
             ChatCompletionTranslationEngine? warm = provider == TranslationProvider.Ollama ? engine as ChatCompletionTranslationEngine : null;
-            if (HasFallback(settings) && engine is ChatCompletionTranslationEngine)
+            if (HasFallback(settings) && engine is ChatCompletionTranslationEngine or UnavailableTranslationEngine)
             {
                 var (backup, backupStatus) = Build(FallbackSettings(settings), out _);
-                if (backup is ChatCompletionTranslationEngine ollama)
+                if (backup is ChatCompletionTranslationEngine ollama && engine is UnavailableTranslationEngine)
+                {
+                    // The online provider can't even be built (e.g. a key DPAPI can't decrypt):
+                    // go straight to the local backup instead of showing nothing.
+                    engine = ollama;
+                    status = $"在线模型不可用（{status}），已改用本地 Ollama";
+                    _primaryProvider = (int)TranslationProvider.Ollama;
+                    warm = ollama;
+                }
+                else if (backup is ChatCompletionTranslationEngine local)
                 {
                     engine = new FallbackTranslationEngine(
                         engine,
-                        ollama,
+                        local,
                         TimeSpan.FromSeconds(60),
                         reason => SetStatus($"在线模型不可用（{reason}），已改用本地 Ollama"));
                     status += " · 不可用时改用本地 Ollama";
-                    warm = ollama;
+                    warm = local;
                 }
                 else
                 {
