@@ -105,6 +105,10 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
             Volatile.Write(ref _ready, Task.FromResult(true));
             Swap(engine);
             SetStatus(status);
+            if (provider == TranslationProvider.Ollama && engine is ChatCompletionTranslationEngine ollama)
+            {
+                WarmUp(ollama, settings.Target, status);
+            }
             return;
         }
 
@@ -226,6 +230,11 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                 {
                     return (UnavailableTranslationEngine.Instance, "服务地址无效");
                 }
+                if (provider == TranslationProvider.Ollama && !uri.IsLoopback)
+                {
+                    // The local option must never send candidates off this computer.
+                    return (UnavailableTranslationEngine.Instance, "Ollama 地址必须指向本机（127.0.0.1 或 localhost）");
+                }
                 if (uri.Scheme == "http" && !uri.IsLoopback)
                 {
                     return (UnavailableTranslationEngine.Instance, "为保护 API Key，远程服务必须使用 https");
@@ -245,6 +254,33 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                 return (new ChatCompletionTranslationEngine(options), $"已启用 {provider.DisplayName()}（{uri.Host}）");
             }
         }
+    }
+
+    /// <summary>Loads the Ollama model in the background so the first real candidate is fast.</summary>
+    private void WarmUp(ChatCompletionTranslationEngine engine, TranslationTarget target, string readyStatus)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await engine.CompleteAsync("你好", target, CancellationToken.None);
+                if (ReferenceEquals(Volatile.Read(ref _engine), engine))
+                {
+                    SetStatus($"{readyStatus} · 模型已加载");
+                }
+            }
+            catch (TranslationEngineException error)
+            {
+                if (ReferenceEquals(Volatile.Read(ref _engine), engine))
+                {
+                    SetStatus($"Ollama 未就绪：{error.Message}。请确认 Ollama 正在运行，并已执行 ollama pull {engine.Options.Model}");
+                }
+            }
+            catch (Exception)
+            {
+                // Disposed because settings changed again; nothing to report.
+            }
+        });
     }
 
     private void Swap(ITranslationEngine engine)

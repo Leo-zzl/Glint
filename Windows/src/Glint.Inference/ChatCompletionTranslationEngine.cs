@@ -22,6 +22,8 @@ public sealed record ChatTranslationOptions
 
     public int MaxTokens { get; init; } = 512;
 
+    public PromptStyle Style { get; init; } = PromptStyle.Instruction;
+
     /// <summary>Provider-specific fields merged into the request body.</summary>
     public IReadOnlyDictionary<string, JsonNode?> ExtraBody { get; init; } = new Dictionary<string, JsonNode?>();
 
@@ -152,11 +154,16 @@ public sealed class ChatCompletionTranslationEngine : ITranslationEngine, IDispo
         var body = new JsonObject
         {
             ["model"] = _options.Model,
-            ["messages"] = new JsonArray
-            {
-                new JsonObject { ["role"] = "system", ["content"] = LlmTranslationPrompt.System(target) },
-                new JsonObject { ["role"] = "user", ["content"] = input },
-            },
+            ["messages"] = _options.Style == PromptStyle.TranslateGemma
+                ? new JsonArray
+                {
+                    new JsonObject { ["role"] = "user", ["content"] = LlmTranslationPrompt.TranslateGemma(input, target) },
+                }
+                : new JsonArray
+                {
+                    new JsonObject { ["role"] = "system", ["content"] = LlmTranslationPrompt.System(target) },
+                    new JsonObject { ["role"] = "user", ["content"] = input },
+                },
             ["max_tokens"] = _options.MaxTokens,
             ["stream"] = false,
         };

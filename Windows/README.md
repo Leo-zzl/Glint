@@ -24,6 +24,7 @@ Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏�
 | 引擎 | 说明 |
 | --- | --- |
 | 本地 llama 模型 | 离线，候选词不出本机。下载 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-…-bin-win-cpu-x64.zip`（ARM 设备用 `win-cpu-arm64`），再准备一个 GGUF 模型（推荐 Qwen3-1.7B 或 Qwen3-4B 的 `Q4_K_M`）。在设置里选择 `llama-server.exe` 和 `.gguf` 文件，Glint 会在后台启动服务（只监听 127.0.0.1），退出 Glint 时一起关闭。已经在用 Ollama、LM Studio 或自己运行的 llama-server，可以把 exe 留空，直接填服务地址（如 `http://127.0.0.1:11434/v1`，只能是本机地址）和模型名称（如 `qwen3:4b`）。模型加载完成前停在候选上的句子会等加载好再翻译。 |
+| 本地 Ollama 模型（推荐） | 离线，候选词不出本机。安装 [Ollama](https://ollama.com) 后运行 `ollama pull translategemma:4b`（约 3.3 GB），在设置里选“本地 Ollama 模型”，默认地址 `http://127.0.0.1:11434/v1`、模型 `translategemma:4b`，直接点“保存并应用”。Glint 对 TranslateGemma 自动使用它专用的翻译提示词（单条用户消息、标明源语言和目标语言代码），保存后会在后台预加载模型。也可以换成 `translategemma:12b`。 |
 | DeepSeek API | 地址 `https://api.deepseek.com`，模型 `deepseek-flash`，请求时关闭思考模式以加快速度。需要 DeepSeek 开放平台的 API Key。 |
 | Kimi Code API | 地址 `https://api.kimi.com/coding/v1`，模型 `kimi-for-coding`，需要 Kimi 会员的 Kimi Code API Key。该接口面向编程工具，如被拒绝可改用“其他 OpenAI 兼容服务”填月之暗面开放平台地址。 |
 | 其他 OpenAI 兼容服务 | 任意 `/chat/completions` 兼容接口。 |

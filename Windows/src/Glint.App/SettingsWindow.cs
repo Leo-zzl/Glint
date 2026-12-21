@@ -39,6 +39,10 @@ public sealed class SettingsWindow : Window
         Text = "使用在线 API 时，当前候选词会发送到该服务商的服务器（只发送候选词，不发送正文；密码框中不读取）。公司电脑请先确认是否符合公司规定。",
     };
     private Button? _testButton;
+    private UIElement? _apiKeyRow;
+    private readonly TextBlock _ollamaHint = Hint(
+        "先安装 Ollama（ollama.com），在命令行运行 ollama pull translategemma:4b 下载模型（约 3.3 GB）。"
+        + "Glint 会用 TranslateGemma 专用的翻译提示词，候选词不出本机。模型名可以换成 translategemma:12b 等。");
     private bool _loading;
 
     public SettingsWindow(GlintApplication app)
@@ -171,14 +175,16 @@ public sealed class SettingsWindow : Window
         _localPanel.Children.Add(Row("llama-server.exe", FileRow(_llamaServer, "llama-server.exe|llama-server.exe|可执行文件 (*.exe)|*.exe")));
         _localPanel.Children.Add(Row("模型文件 (.gguf)", FileRow(_llamaModel, "GGUF 模型 (*.gguf)|*.gguf")));
         _localPanel.Children.Add(Row("端口", _llamaPort));
-        _localPanel.Children.Add(Hint("已经自己运行了 llama-server、Ollama 或 LM Studio？把上面的 llama-server.exe 留空，在下面填它的地址："));
+        _localPanel.Children.Add(Hint("用 Ollama 的话请直接在“翻译引擎”里选“本地 Ollama 模型”。已经自己运行了 llama-server 或 LM Studio？把上面的 llama-server.exe 留空，在下面填它的地址："));
         _localPanel.Children.Add(Row("已运行服务地址", _llamaUrl));
         _localPanel.Children.Add(Row("模型名称", _llamaModelName));
-        _localPanel.Children.Add(Hint("Ollama、LM Studio 需要填模型名称（如 qwen3:4b）；Glint 启动的 llama-server 不需要。"));
+        _localPanel.Children.Add(Hint("LM Studio 需要填模型名称；Glint 启动的 llama-server 不需要。"));
 
+        _remotePanel.Children.Add(_ollamaHint);
         _remotePanel.Children.Add(Row("服务地址", _baseUrl));
         _remotePanel.Children.Add(Row("模型", _model));
-        _remotePanel.Children.Add(Row("API Key", _apiKey));
+        _apiKeyRow = Row("API Key", _apiKey);
+        _remotePanel.Children.Add(_apiKeyRow);
         _remotePanel.Children.Add(_apiKeyNote);
         _remotePanel.Children.Add(_privacyNote);
 
@@ -215,7 +221,12 @@ public sealed class SettingsWindow : Window
     private void LoadProviderFields(AppSettings s, TranslationProvider provider)
     {
         _localPanel.Visibility = provider == TranslationProvider.LocalLlama ? Visibility.Visible : Visibility.Collapsed;
-        _remotePanel.Visibility = provider.IsRemote() ? Visibility.Visible : Visibility.Collapsed;
+        _remotePanel.Visibility = provider.UsesEndpointFields() ? Visibility.Visible : Visibility.Collapsed;
+        var remote = provider.IsRemote() ? Visibility.Visible : Visibility.Collapsed;
+        _apiKeyRow?.SetValue(VisibilityProperty, remote);
+        _apiKeyNote.Visibility = remote;
+        _privacyNote.Visibility = remote;
+        _ollamaHint.Visibility = provider == TranslationProvider.Ollama ? Visibility.Visible : Visibility.Collapsed;
         _testButton?.SetValue(IsEnabledProperty, provider != TranslationProvider.None);
         _modelTest.Text = "";
         _llamaServer.Text = s.LlamaServerPath;
@@ -224,7 +235,7 @@ public sealed class SettingsWindow : Window
         _llamaUrl.Text = s.LlamaExternalUrl;
         var localModel = s.Endpoint(TranslationProvider.LocalLlama).Model;
         _llamaModelName.Text = localModel == TranslationProvider.LocalLlama.DefaultModel() ? "" : localModel;
-        if (provider.IsRemote())
+        if (provider.UsesEndpointFields())
         {
             var endpoint = s.Endpoint(provider);
             _baseUrl.Text = endpoint.BaseUrl;
@@ -254,14 +265,15 @@ public sealed class SettingsWindow : Window
                 Model = _llamaModelName.Text.Trim(),
             };
         }
-        if (provider.IsRemote())
+        if (provider.UsesEndpointFields())
         {
             var saved = draft.Endpoint(provider);
             draft.Endpoints[provider.ToString()] = new RemoteEndpoint
             {
                 BaseUrl = _baseUrl.Text.Trim(),
                 Model = _model.Text.Trim(),
-                ProtectedApiKey = _apiKey.Password.Length > 0 ? SecretProtector.Protect(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
+                ProtectedApiKey = !provider.IsRemote() ? ""
+                    : _apiKey.Password.Length > 0 ? SecretProtector.Protect(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
             };
         }
         return draft;
