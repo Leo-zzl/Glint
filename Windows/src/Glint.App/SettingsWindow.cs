@@ -19,7 +19,7 @@ public sealed class SettingsWindow : Window
     private readonly CheckBox _enabled = new() { Content = "启用 Glint" };
     private readonly TextBlock _modelStatus = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly TextBlock _modelTest = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Brushes.DimGray };
-    private readonly ComboBox _provider = new() { Width = 260 };
+    private readonly ComboBox _provider = new() { Width = 340 };
     private readonly StackPanel _localPanel = new();
     private readonly StackPanel _remotePanel = new();
     private readonly TextBox _llamaServer = new() { Width = 260 };
@@ -41,7 +41,7 @@ public sealed class SettingsWindow : Window
     private Button? _testButton;
     private UIElement? _apiKeyRow;
     private UIElement? _fallbackRow;
-    private readonly ComboBox _fallback = new() { Width = 260 };
+    private readonly ComboBox _fallback = new() { Width = 340 };
     private readonly TextBlock _fallbackHint = Hint(
         "在线接口出错或 8 秒内没有响应时，改用本机 Ollama 翻译，并在 60 秒内直接使用本机模型；两者都不可用就不显示译文。"
         + "Ollama 地址和模型沿用“本地 Ollama 模型”里保存的设置，默认 127.0.0.1:11434、translategemma:4b。");
@@ -225,6 +225,33 @@ public sealed class SettingsWindow : Window
             _modelStatus);
     }
 
+    /// <summary>Shows next to each engine whether it is set up and has been seen working.</summary>
+    private void RefreshProviderLabels(AppSettings s)
+    {
+        foreach (ComboBoxItem item in _provider.Items)
+        {
+            if (item.Tag is TranslationProvider provider)
+            {
+                item.Content = provider == TranslationProvider.None
+                    ? provider.DisplayName()
+                    : $"{provider.DisplayName()}　·　{s.State(provider).Label()}";
+                item.Foreground = s.State(provider) switch
+                {
+                    ProviderState.Verified => Brushes.ForestGreen,
+                    ProviderState.NotConfigured when provider != TranslationProvider.None => Brushes.Gray,
+                    _ => Brushes.Black,
+                };
+            }
+        }
+        foreach (ComboBoxItem item in _fallback.Items)
+        {
+            if (item.Tag is TranslationProvider.Ollama)
+            {
+                item.Content = $"本地 Ollama（translategemma:4b）　·　{s.State(TranslationProvider.Ollama).Label()}";
+            }
+        }
+    }
+
     private TranslationProvider SelectedProvider =>
         _provider.SelectedItem is ComboBoxItem { Tag: TranslationProvider provider } ? provider : TranslationProvider.None;
 
@@ -324,7 +351,9 @@ public sealed class SettingsWindow : Window
         _modelTest.Text = "正在测试…";
         try
         {
-            _modelTest.Text = await models.TestAsync(draft);
+            var report = await models.TestAsync(draft);
+            _modelTest.Text = report.Text;
+            _app.MarkProviders(draft, report.Outcomes);
         }
         finally
         {
@@ -404,6 +433,7 @@ public sealed class SettingsWindow : Window
         _enabled.IsChecked = s.Enabled;
         _status.Text = _app.StatusText;
         _modelStatus.Text = _app.ModelStatusText;
+        RefreshProviderLabels(s);
         _languageNote.Text = s.Target == TranslationTarget.English
             ? "英语的词和短语使用内置 CC-CEDICT 与 ECDICT 词典，离线可用；长句由下面的翻译模型处理。"
             : $"{s.Target.ChineseDisplayName()}没有内置词典，全部由下面的翻译模型处理。";

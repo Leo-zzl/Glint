@@ -34,6 +34,9 @@ public sealed class FallbackTranslationEngine : ITranslationEngine, IDisposable
     public ITranslationEngine Primary => _primary;
     public ITranslationEngine Fallback => _fallback;
 
+    /// <summary>True when the most recent successful answer came from the fallback.</summary>
+    public bool LastUsedFallback { get; private set; }
+
     public bool PrimarySkipped => _clock().Ticks < Interlocked.Read(ref _skipPrimaryUntilTicks);
 
     public bool Supports(TranslationDirection direction) => _primary.Supports(direction) || _fallback.Supports(direction);
@@ -47,6 +50,7 @@ public sealed class FallbackTranslationEngine : ITranslationEngine, IDisposable
                 var result = await _primary.TranslateAsync(request, cancellationToken);
                 if (result is { Options.Count: > 0 })
                 {
+                    LastUsedFallback = false;
                     return result;
                 }
             }
@@ -57,7 +61,12 @@ public sealed class FallbackTranslationEngine : ITranslationEngine, IDisposable
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        return await _fallback.TranslateAsync(request, cancellationToken);
+        var answer = await _fallback.TranslateAsync(request, cancellationToken);
+        if (answer is not null)
+        {
+            LastUsedFallback = true;
+        }
+        return answer;
     }
 
     public void Dispose()

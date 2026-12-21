@@ -13,6 +13,9 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
     public const string SampleSentence = "今天天气不错，我们去公园散步吧。";
 
     private readonly Action _statusChanged;
+    private readonly Action<TranslationProvider>? _providerWorked;
+    private volatile int _primaryProvider;
+    private int _reportedWorking;
     private readonly LlamaServerHost _llama = new();
     private readonly object _lock = new();
     private ITranslationEngine _engine = UnavailableTranslationEngine.Instance;
@@ -22,9 +25,10 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
     private CancellationTokenSource? _startup;
     private string _status = "";
 
-    public ModelTranslationService(Action statusChanged)
+    public ModelTranslationService(Action statusChanged, Action<TranslationProvider>? providerWorked = null)
     {
         _statusChanged = statusChanged;
+        _providerWorked = providerWorked;
     }
 
     public string Status
@@ -45,7 +49,12 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         var engine = Volatile.Read(ref _engine);
         try
         {
-            return await engine.TranslateAsync(request, cancellationToken);
+            var result = await engine.TranslateAsync(request, cancellationToken);
+            if (result is not null && ReferenceEquals(Volatile.Read(ref _engine), engine))
+            {
+                ReportWorking(engine);
+            }
+            return result;
         }
         catch (TranslationEngineException error)
         {
@@ -55,6 +64,20 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
             SetStatus($"上次请求失败：{error.Message}");
             return null;
         }
+    }
+
+    /// <summary>Marks the engine that answered as verified, once per engine configuration.</summary>
+    private void ReportWorking(ITranslationEngine engine)
+    {
+        var provider = engine is FallbackTranslationEngine { LastUsedFallback: true }
+            ? TranslationProvider.Ollama
+            : (TranslationProvider)_primaryProvider;
+        var bit = 1 << (int)provider;
+        if (provider == TranslationProvider.None || (Interlocked.Or(ref _reportedWorking, bit) & bit) != 0)
+        {
+            return;
+        }
+        _providerWorked?.Invoke(provider);
     }
 
     /// <summary>
@@ -94,6 +117,8 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         _startup = null;
 
         var provider = settings.Provider;
+        _primaryProvider = (int)provider;
+        Interlocked.Exchange(ref _reportedWorking, 0);
         if (provider != TranslationProvider.LocalLlama || string.IsNullOrWhiteSpace(settings.LlamaServerPath))
         {
             _llama.Stop();
@@ -163,33 +188,39 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         });
     }
 
+    /// <summary>Result of 测试连接: the text to show and which providers passed or failed.</summary>
+    public sealed record TestReport(string Text, IReadOnlyDictionary<TranslationProvider, bool> Outcomes);
+
     /// <summary>Translates a sample sentence with the given (possibly unsaved) settings.</summary>
-    public async Task<string> TestAsync(AppSettings settings)
+    public async Task<TestReport> TestAsync(AppSettings settings)
     {
+        var outcomes = new Dictionary<TranslationProvider, bool>();
         if (settings.Provider == TranslationProvider.None)
         {
-            return "未选择翻译模型。";
+            return new TestReport("未选择翻译模型。", outcomes);
         }
-        var primary = await TestOneAsync(settings);
+        var (primary, primaryOk) = await TestOneAsync(settings);
+        outcomes[settings.Provider] = primaryOk;
         if (!HasFallback(settings))
         {
-            return primary;
+            return new TestReport(primary, outcomes);
         }
-        var backup = await TestOneAsync(FallbackSettings(settings));
-        return $"{primary}\n备用本地 Ollama：{backup}";
+        var (backup, backupOk) = await TestOneAsync(FallbackSettings(settings));
+        outcomes[TranslationProvider.Ollama] = backupOk;
+        return new TestReport($"{primary}\n备用本地 Ollama：{backup}", outcomes);
     }
 
-    private async Task<string> TestOneAsync(AppSettings settings)
+    private async Task<(string Text, bool Ok)> TestOneAsync(AppSettings settings)
     {
         var (engine, status) = Build(settings, out var managed);
         if (managed && !await Volatile.Read(ref _ready))
         {
             (engine as IDisposable)?.Dispose();
-            return $"测试失败：{Status}";
+            return ($"测试失败：{Status}", false);
         }
         if (engine is not ChatCompletionTranslationEngine chat)
         {
-            return status;
+            return (status, false);
         }
         using (chat)
         {
@@ -201,17 +232,17 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                 var cleaned = LlmTranslationPrompt.Clean(raw, settings.Target);
                 var route = SystemProxy.Describe(chat.Options.BaseUrl);
                 return cleaned is null
-                    ? $"连接成功（{route}），但模型没有给出可用译文，请换一个模型试试。"
-                    : $"连接成功（{route}，{elapsed:0.0} 秒）：{SampleSentence} → {cleaned}";
+                    ? ($"连接成功（{route}），但模型没有给出可用译文，请换一个模型试试。", false)
+                    : ($"连接成功（{route}，{elapsed:0.0} 秒）：{SampleSentence} → {cleaned}", true);
             }
             catch (TranslationEngineException error)
             {
-                return $"测试失败（{SystemProxy.Describe(chat.Options.BaseUrl)}）：{error.Message}";
+                return ($"测试失败（{SystemProxy.Describe(chat.Options.BaseUrl)}）：{error.Message}", false);
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
                 // The settings window must never crash on an odd server reply.
-                return $"测试失败：{error.GetType().Name}";
+                return ($"测试失败：{error.GetType().Name}", false);
             }
         }
     }

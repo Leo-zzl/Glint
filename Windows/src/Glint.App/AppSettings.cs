@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Glint.Core;
@@ -48,6 +50,40 @@ public sealed class AppSettings
         Endpoints.TryGetValue(provider.ToString(), out var endpoint)
             ? endpoint
             : new RemoteEndpoint { BaseUrl = provider.DefaultBaseUrl(), Model = provider.DefaultModel() };
+
+    /// <summary>Provider name → fingerprint of the configuration that last passed a test or translated.</summary>
+    public Dictionary<string, string> VerifiedProviders { get; set; } = new();
+
+    /// <summary>Changes whenever any field that affects this provider's connection changes.</summary>
+    public string Fingerprint(TranslationProvider provider)
+    {
+        var endpoint = Endpoint(provider);
+        var parts = provider == TranslationProvider.LocalLlama
+            ? new[] { LlamaServerPath.Trim(), LlamaModelPath.Trim(), LlamaPort.ToString(), LlamaExternalUrl.Trim(), endpoint.Model.Trim() }
+            : new[] { endpoint.BaseUrl.Trim(), endpoint.Model.Trim(), endpoint.ProtectedApiKey };
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(provider + "\u001f" + string.Join('\u001f', parts)));
+        return Convert.ToHexString(bytes, 0, 12);
+    }
+
+    public bool IsConfigured(TranslationProvider provider)
+    {
+        var saved = Endpoints.TryGetValue(provider.ToString(), out var endpoint);
+        return provider switch
+        {
+            TranslationProvider.None => true,
+            TranslationProvider.LocalLlama =>
+                (LlamaServerPath.Trim().Length > 0 && LlamaModelPath.Trim().Length > 0) || LlamaExternalUrl.Trim().Length > 0,
+            TranslationProvider.Ollama => saved,
+            TranslationProvider.Custom => saved && endpoint!.BaseUrl.Trim().Length > 0 && endpoint.Model.Trim().Length > 0,
+            _ => saved && endpoint!.ProtectedApiKey.Length > 0,
+        };
+    }
+
+    public ProviderState State(TranslationProvider provider) =>
+        provider == TranslationProvider.None ? ProviderState.Configured
+        : VerifiedProviders.TryGetValue(provider.ToString(), out var fingerprint) && fingerprint == Fingerprint(provider) ? ProviderState.Verified
+        : IsConfigured(provider) ? ProviderState.Configured
+        : ProviderState.NotConfigured;
 
     public AppSettings Clone() =>
         JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, Options), Options) ?? new AppSettings();
@@ -100,6 +136,7 @@ public sealed class AppSettings
         FontSize = Math.Clamp(FontSize, 11, 24);
         LlamaPort = Math.Clamp(LlamaPort, 1024, 65535);
         Endpoints ??= new();
+        VerifiedProviders ??= new();
         if (!Enum.IsDefined(Provider))
         {
             Provider = TranslationProvider.None;
@@ -122,4 +159,21 @@ public sealed class RemoteEndpoint
 
     /// <summary>DPAPI ciphertext (current Windows user only); never the plain key.</summary>
     public string ProtectedApiKey { get; set; } = "";
+}
+
+public enum ProviderState
+{
+    NotConfigured,
+    Configured,
+    Verified,
+}
+
+public static class ProviderStateExtensions
+{
+    public static string Label(this ProviderState state) => state switch
+    {
+        ProviderState.Verified => "✓ 已验证可用",
+        ProviderState.Configured => "已配置，未测试",
+        _ => "未配置",
+    };
 }
