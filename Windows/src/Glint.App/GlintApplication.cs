@@ -16,6 +16,7 @@ public sealed class GlintApplication : Application
     private AppSettings _settings = AppSettings.Load();
     private BundledDictionaries? _dictionaries;
     private SmartRouter? _router;
+    private ModelTranslationService? _models;
     private HudWindow? _hud;
     private CandidateMonitor? _monitor;
     private SettingsWindow? _window;
@@ -51,6 +52,17 @@ public sealed class GlintApplication : Application
         }
     }
 
+    public ModelTranslationService? Models => _models;
+
+    public string ModelStatusText
+    {
+        get
+        {
+            var status = _models?.Status ?? "";
+            return status.Length == 0 ? "未启用翻译模型：长句和词典里没有的词不会显示译文。" : status;
+        }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -63,7 +75,9 @@ public sealed class GlintApplication : Application
 
         var appDirectory = AppContext.BaseDirectory;
         _dictionaries = BundledDictionaries.Load(appDirectory);
-        _router = new SmartRouter(_dictionaries.Router, UnavailableTranslationEngine.Instance, _dictionaries.PartOfSpeech);
+        _models = new ModelTranslationService(() => Dispatcher.BeginInvoke(() => _window?.Refresh()));
+        _models.Apply(Settings);
+        _router = new SmartRouter(_dictionaries.Router, _models, _dictionaries.PartOfSpeech);
 
         _hud = new HudWindow { Left = -32000, Top = -32000 };
         _hud.EnsureCreated();
@@ -82,18 +96,7 @@ public sealed class GlintApplication : Application
     {
         lock (_settingsLock)
         {
-            var copy = new AppSettings
-            {
-                Enabled = _settings.Enabled,
-                TargetLanguage = _settings.TargetLanguage,
-                Mode = _settings.Mode,
-                MaxOptions = _settings.MaxOptions,
-                ShowPartsOfSpeech = _settings.ShowPartsOfSpeech,
-                Position = _settings.Position,
-                DwellMilliseconds = _settings.DwellMilliseconds,
-                FontSize = _settings.FontSize,
-                FirstRunCompleted = _settings.FirstRunCompleted,
-            };
+            var copy = _settings.Clone();
             change(copy);
             _settings = copy;
             try
@@ -105,6 +108,7 @@ public sealed class GlintApplication : Application
                 Log.Write($"settings save failed: {error.GetType().Name}");
             }
         }
+        _models?.Apply(Settings);
         _monitor?.ClearCache();
         RefreshTray();
         _window?.Refresh();
@@ -209,6 +213,7 @@ public sealed class GlintApplication : Application
             _tray.Dispose();
         }
         _dictionaries?.Dispose();
+        _models?.Dispose();
         Log.Write("quit");
         Shutdown();
     }

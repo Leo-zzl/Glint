@@ -10,7 +10,7 @@ public sealed class TranslationMemo
     private readonly object _lock = new();
     private readonly LinkedList<(string Key, TranslationResult? Value)> _order = new();
     private readonly Dictionary<string, LinkedListNode<(string Key, TranslationResult? Value)>> _entries = new();
-    private readonly Dictionary<string, Task<TranslationResult?>> _inflight = new();
+    private readonly Dictionary<string, (Task<TranslationResult?> Task, CancellationToken Token)> _inflight = new();
 
     public TranslationMemo(int capacity = 512)
     {
@@ -20,39 +20,68 @@ public sealed class TranslationMemo
     public static string Key(TranslationRequest request, TranslationMode mode, bool alternatives) =>
         $"{request.Direction.Target.Code()}|{mode}|{(alternatives ? 1 : 0)}|{request.Candidate.Text.Trim()}";
 
-    public async Task<TranslationResult?> GetOrAddAsync(string key, Func<Task<TranslationResult?>> factory)
+    public Task<TranslationResult?> GetOrAddAsync(string key, Func<Task<TranslationResult?>> factory) =>
+        GetOrAddAsync(key, _ => factory(), CancellationToken.None);
+
+    /// <summary>
+    /// Returns the cached value or runs <paramref name="factory"/> with the caller's token.
+    /// A request that was cancelled by an earlier caller is never handed to a later caller.
+    /// </summary>
+    public async Task<TranslationResult?> GetOrAddAsync(
+        string key,
+        Func<CancellationToken, Task<TranslationResult?>> factory,
+        CancellationToken cancellationToken)
     {
-        Task<TranslationResult?> task;
-        lock (_lock)
+        for (var attempt = 0; ; attempt++)
         {
-            if (_entries.TryGetValue(key, out var node))
-            {
-                _order.Remove(node);
-                _order.AddFirst(node);
-                return node.Value.Value;
-            }
-            if (!_inflight.TryGetValue(key, out task!))
-            {
-                task = factory();
-                _inflight[key] = task;
-            }
-        }
-        try
-        {
-            var value = await task;
+            Task<TranslationResult?> task;
+            bool owned;
             lock (_lock)
             {
-                Store(key, value);
-            }
-            return value;
-        }
-        finally
-        {
-            lock (_lock)
-            {
-                if (_inflight.TryGetValue(key, out var current) && current == task)
+                if (_entries.TryGetValue(key, out var node))
                 {
-                    _inflight.Remove(key);
+                    _order.Remove(node);
+                    _order.AddFirst(node);
+                    return node.Value.Value;
+                }
+                if (_inflight.TryGetValue(key, out var running) && !running.Token.IsCancellationRequested && attempt == 0)
+                {
+                    task = running.Task;
+                    owned = false;
+                }
+                else
+                {
+                    task = factory(cancellationToken);
+                    _inflight[key] = (task, cancellationToken);
+                    owned = true;
+                }
+            }
+            try
+            {
+                var value = await task;
+                if (value is not null)
+                {
+                    // Misses are not cached: a model that was offline or still loading is retried
+                    // the next time the same candidate settles.
+                    lock (_lock)
+                    {
+                        Store(key, value);
+                    }
+                }
+                return value;
+            }
+            catch (OperationCanceledException) when (!owned && !cancellationToken.IsCancellationRequested)
+            {
+                // Another caller cancelled the shared request; run our own.
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    if (_inflight.TryGetValue(key, out var current) && current.Task == task)
+                    {
+                        _inflight.Remove(key);
+                    }
                 }
             }
         }

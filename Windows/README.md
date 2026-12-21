@@ -16,6 +16,22 @@ Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏�
 
 数据和日志位于 `%APPDATA%\Glint`。日志只记录启动、退出和错误类型，不记录候选文字或译文。
 
+## 长句翻译模型
+
+内置词典只收录词和短语。长句和词典里没有的内容，需要在设置页“长句翻译模型”里选一个引擎，
+填好后点“测试连接”，再点“保存并应用”。
+
+| 引擎 | 说明 |
+| --- | --- |
+| 本地 llama 模型 | 离线，候选词不出本机。下载 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-…-bin-win-cpu-x64.zip`（ARM 设备用 `win-cpu-arm64`），再准备一个 GGUF 模型（推荐 Qwen3-1.7B 或 Qwen3-4B 的 `Q4_K_M`）。在设置里选择 `llama-server.exe` 和 `.gguf` 文件，Glint 会在后台启动服务（只监听 127.0.0.1），退出 Glint 时一起关闭。已经在用 Ollama、LM Studio 或自己运行的 llama-server，可以把 exe 留空，直接填服务地址（如 `http://127.0.0.1:11434/v1`）。 |
+| DeepSeek API | 地址 `https://api.deepseek.com`，模型 `deepseek-flash`，请求时关闭思考模式以加快速度。需要 DeepSeek 开放平台的 API Key。 |
+| Kimi Code API | 地址 `https://api.kimi.com/coding/v1`，模型 `kimi-for-coding`，需要 Kimi 会员的 Kimi Code API Key。该接口面向编程工具，如被拒绝可改用“其他 OpenAI 兼容服务”填月之暗面开放平台地址。 |
+| 其他 OpenAI 兼容服务 | 任意 `/chat/completions` 兼容接口。 |
+
+API Key 用 Windows DPAPI 按当前用户加密后保存在 `settings.json`，换电脑或换账户需要重新填写。
+使用在线 API 时，只有当前候选词会发给服务商；密码框中不读取候选。候选停留 250 ms 后才发送请求，
+快速切换候选不会产生请求。
+
 ## 输入法支持
 
 | 输入法 | 状态 |
@@ -34,7 +50,7 @@ Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏�
 | `MonitoringController` | `src/Glint.App/CandidateMonitor.cs`（40/80 ms 轮询，100 ms 停留） |
 | `NSPanel` HUD | `HudWindow`：置顶、不激活、鼠标穿透的 WPF 窗口 |
 | 菜单栏、登录启动 | 系统托盘、`HKCU\...\Run` |
-| Apple Translation、MLX | Windows 无对应，后续接入 CTranslate2 OPUS-MT |
+| Apple Translation、MLX 本地模型 | `src/Glint.Inference`：OpenAI 兼容接口，接本地 llama.cpp 或 DeepSeek、Kimi 等在线 API（提示词与输出清洗移植自 `MLXTranslationEngine`） |
 
 ## 构建
 

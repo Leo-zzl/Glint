@@ -160,7 +160,8 @@ public sealed class CandidateMonitor : IDisposable
                 var router = _router();
                 var result = await _memo.GetOrAddAsync(
                     TranslationMemo.Key(request, mode, includeAlternatives),
-                    () => router.RouteAsync(request, mode, includeAlternatives, CancellationToken.None));
+                    token => router.RouteAsync(request, mode, includeAlternatives, token),
+                    cts.Token);
                 if (cts.IsCancellationRequested || _tracker.Revision != revision)
                 {
                     return;
