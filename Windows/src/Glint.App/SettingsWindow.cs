@@ -232,7 +232,7 @@ public sealed class SettingsWindow : Window
             _apiKey.Clear();
             _apiKeyNote.Text = endpoint.ProtectedApiKey.Length > 0
                 ? "已保存 API Key（用 Windows 账户加密）。留空表示不修改。"
-                : provider.NeedsApiKey() ? "请填写 API Key，保存时用 Windows 账户加密。" : "如服务需要 API Key 请填写；保存时用 Windows 账户加密。";
+                : "请填写 API Key（仅本机服务可留空），保存时用 Windows 账户加密。";
         }
     }
 

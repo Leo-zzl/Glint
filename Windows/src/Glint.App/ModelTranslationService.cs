@@ -231,7 +231,8 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                     return (UnavailableTranslationEngine.Instance, "为保护 API Key，远程服务必须使用 https");
                 }
                 var apiKey = SecretProtector.Unprotect(endpoint.ProtectedApiKey);
-                if (provider.NeedsApiKey() && apiKey.Length == 0)
+                // Every off-device service needs an explicit key; only a loopback custom server may run without one.
+                if (apiKey.Length == 0 && (provider.NeedsApiKey() || !uri.IsLoopback))
                 {
                     return (UnavailableTranslationEngine.Instance, "请填写 API Key");
                 }
