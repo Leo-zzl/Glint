@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Glint.Core;
+using Glint.Inference;
 
 namespace Glint.App;
 
@@ -23,6 +24,29 @@ public sealed class AppSettings
     public int DwellMilliseconds { get; set; } = 100;
     public double FontSize { get; set; } = 14;
     public bool FirstRunCompleted { get; set; }
+
+    /// <summary>Model used for sentences and anything the dictionaries do not cover.</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public TranslationProvider Provider { get; set; } = TranslationProvider.None;
+
+    public string LlamaServerPath { get; set; } = "";
+    public string LlamaModelPath { get; set; } = "";
+    public int LlamaPort { get; set; } = TranslationProviders.DefaultLlamaPort;
+
+    /// <summary>Used when no llama-server.exe is configured: a server the user already runs.</summary>
+    public string LlamaExternalUrl { get; set; } = "";
+
+    /// <summary>Per-provider endpoint, keyed by provider name. API keys are DPAPI-protected.</summary>
+    public Dictionary<string, RemoteEndpoint> Endpoints { get; set; } = new();
+
+    /// <summary>The saved endpoint, or the provider defaults. Read-only: never mutates settings.</summary>
+    public RemoteEndpoint Endpoint(TranslationProvider provider) =>
+        Endpoints.TryGetValue(provider.ToString(), out var endpoint)
+            ? endpoint
+            : new RemoteEndpoint { BaseUrl = provider.DefaultBaseUrl(), Model = provider.DefaultModel() };
+
+    public AppSettings Clone() =>
+        JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, Options), Options) ?? new AppSettings();
 
     [JsonIgnore]
     public TranslationTarget Target =>
@@ -70,9 +94,24 @@ public sealed class AppSettings
         MaxOptions = Math.Clamp(MaxOptions, 1, 9);
         DwellMilliseconds = Math.Clamp(DwellMilliseconds, 0, 1000);
         FontSize = Math.Clamp(FontSize, 11, 24);
+        LlamaPort = Math.Clamp(LlamaPort, 1024, 65535);
+        Endpoints ??= new();
+        if (!Enum.IsDefined(Provider))
+        {
+            Provider = TranslationProvider.None;
+        }
         if (TranslationTargetExtensions.FromCode(TargetLanguage) is null)
         {
             TargetLanguage = TranslationTarget.English.Code();
         }
     }
+}
+
+public sealed class RemoteEndpoint
+{
+    public string BaseUrl { get; set; } = "";
+    public string Model { get; set; } = "";
+
+    /// <summary>DPAPI ciphertext (current Windows user only); never the plain key.</summary>
+    public string ProtectedApiKey { get; set; } = "";
 }
