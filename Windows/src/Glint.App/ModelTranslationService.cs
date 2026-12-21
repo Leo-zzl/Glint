@@ -1,0 +1,294 @@
+using Glint.Core;
+using Glint.Inference;
+using Glint.Platform;
+
+namespace Glint.App;
+
+/// <summary>
+/// Owns the sentence-translation engine chosen in settings and forwards to it, so the
+/// router never has to be rebuilt. Also starts and stops the local llama-server.
+/// </summary>
+public sealed class ModelTranslationService : ITranslationEngine, IDisposable
+{
+    public const string SampleSentence = "今天天气不错，我们去公园散步吧。";
+
+    private readonly Action _statusChanged;
+    private readonly LlamaServerHost _llama = new();
+    private readonly object _lock = new();
+    private ITranslationEngine _engine = UnavailableTranslationEngine.Instance;
+    // Completed with true once the engine can take requests, false if it never will.
+    private Task<bool> _ready = Task.FromResult(true);
+    private string? _configKey;
+    private CancellationTokenSource? _startup;
+    private string _status = "";
+
+    public ModelTranslationService(Action statusChanged)
+    {
+        _statusChanged = statusChanged;
+    }
+
+    public string Status
+    {
+        get { lock (_lock) return _status; }
+    }
+
+    public bool Supports(TranslationDirection direction) => Volatile.Read(ref _engine).Supports(direction);
+
+    public async Task<TranslationResult?> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
+    {
+        var ready = Volatile.Read(ref _ready);
+        // A candidate that settles while the local model is loading waits for it instead of failing.
+        if (!await ready.WaitAsync(cancellationToken))
+        {
+            return null;
+        }
+        var engine = Volatile.Read(ref _engine);
+        try
+        {
+            return await engine.TranslateAsync(request, cancellationToken);
+        }
+        catch (TranslationEngineException error)
+        {
+            // Runtime failures are silent misses (the HUD hides). The reason is shown in
+            // settings only; the log records no candidate text.
+            Log.Write("model request failed");
+            SetStatus($"上次请求失败：{error.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds an online engine even when its settings are unchanged, so a changed Windows
+    /// proxy takes effect. A local server is left running.
+    /// </summary>
+    public void Reload(AppSettings settings)
+    {
+        if (settings.Provider.IsRemote())
+        {
+            lock (_lock)
+            {
+                _configKey = null;
+            }
+        }
+        Apply(settings);
+    }
+
+    /// <summary>Applies the model part of the settings; cheap when nothing relevant changed.</summary>
+    public void Apply(AppSettings settings)
+    {
+        var key = ConfigKey(settings);
+        lock (_lock)
+        {
+            // Same settings again is a no-op, except that a managed server that failed to start
+            // or has exited is retried (e.g. after freeing its port).
+            var managedDown = settings.Provider == TranslationProvider.LocalLlama
+                && !string.IsNullOrWhiteSpace(settings.LlamaServerPath)
+                && (!_llama.IsRunning || _ready is { IsCompleted: true, Result: false });
+            if (key == _configKey && !managedDown)
+            {
+                return;
+            }
+            _configKey = key;
+        }
+        _startup?.Cancel();
+        _startup = null;
+
+        var provider = settings.Provider;
+        if (provider != TranslationProvider.LocalLlama || string.IsNullOrWhiteSpace(settings.LlamaServerPath))
+        {
+            _llama.Stop();
+        }
+
+        var (engine, status) = Build(settings, out var startLocalServer);
+        if (!startLocalServer)
+        {
+            Volatile.Write(ref _ready, Task.FromResult(true));
+            Swap(engine);
+            SetStatus(status);
+            return;
+        }
+
+        var readiness = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _ready, readiness.Task);
+        Swap(engine);
+        SetStatus(status);
+        var port = settings.LlamaPort;
+        var error = _llama.Start(settings.LlamaServerPath.Trim(), settings.LlamaModelPath.Trim(), port);
+        if (error is not null)
+        {
+            readiness.TrySetResult(false);
+            SetStatus(error);
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        _startup = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var failure = await _llama.WaitReadyAsync(port, TimeSpan.FromMinutes(3), cts.Token);
+                readiness.TrySetResult(failure is null);
+                if (!cts.IsCancellationRequested)
+                {
+                    SetStatus(failure ?? "本地模型已就绪");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                readiness.TrySetResult(false);
+            }
+        });
+    }
+
+    /// <summary>Translates a sample sentence with the given (possibly unsaved) settings.</summary>
+    public async Task<string> TestAsync(AppSettings settings)
+    {
+        if (settings.Provider == TranslationProvider.None)
+        {
+            return "未选择翻译模型。";
+        }
+        var (engine, status) = Build(settings, out var managed);
+        if (managed && !await Volatile.Read(ref _ready))
+        {
+            (engine as IDisposable)?.Dispose();
+            return $"测试失败：{Status}";
+        }
+        if (engine is not ChatCompletionTranslationEngine chat)
+        {
+            return status;
+        }
+        using (chat)
+        {
+            try
+            {
+                var started = DateTime.UtcNow;
+                var raw = await chat.CompleteAsync(SampleSentence, settings.Target, CancellationToken.None);
+                var elapsed = (DateTime.UtcNow - started).TotalSeconds;
+                var cleaned = LlmTranslationPrompt.Clean(raw, settings.Target);
+                var route = SystemProxy.Describe(chat.Options.BaseUrl);
+                return cleaned is null
+                    ? $"连接成功（{route}），但模型没有给出可用译文，请换一个模型试试。"
+                    : $"连接成功（{route}，{elapsed:0.0} 秒）：{SampleSentence} → {cleaned}";
+            }
+            catch (TranslationEngineException error)
+            {
+                return $"测试失败（{SystemProxy.Describe(chat.Options.BaseUrl)}）：{error.Message}";
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // The settings window must never crash on an odd server reply.
+                return $"测试失败：{error.GetType().Name}";
+            }
+        }
+    }
+
+    private static (ITranslationEngine Engine, string Status) Build(AppSettings settings, out bool startLocalServer)
+    {
+        startLocalServer = false;
+        var provider = settings.Provider;
+        switch (provider)
+        {
+            case TranslationProvider.None:
+                return (UnavailableTranslationEngine.Instance, "");
+            case TranslationProvider.LocalLlama:
+            {
+                string url;
+                string status;
+                if (!string.IsNullOrWhiteSpace(settings.LlamaServerPath))
+                {
+                    url = TranslationProviders.LocalUrl(settings.LlamaPort);
+                    startLocalServer = true;
+                    status = "本地模型加载中…";
+                }
+                else
+                {
+                    url = string.IsNullOrWhiteSpace(settings.LlamaExternalUrl)
+                        ? "http://127.0.0.1:8080/v1"
+                        : settings.LlamaExternalUrl.Trim();
+                    status = $"使用已运行的本地服务 {url}";
+                }
+                // The local option must never send candidates off this computer.
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || !uri.IsLoopback)
+                {
+                    startLocalServer = false;
+                    return (UnavailableTranslationEngine.Instance, "本地服务地址必须指向本机（127.0.0.1 或 localhost）");
+                }
+                // Ollama and LM Studio resolve the model by name; llama-server ignores it.
+                var localModel = startLocalServer ? "" : settings.Endpoint(provider).Model;
+                var options = TranslationProviders.Options(provider, uri, localModel, null);
+                return (new ChatCompletionTranslationEngine(options), status);
+            }
+            default:
+            {
+                var endpoint = settings.Endpoint(provider);
+                var baseUrl = string.IsNullOrWhiteSpace(endpoint.BaseUrl) ? provider.DefaultBaseUrl() : endpoint.BaseUrl.Trim();
+                if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+                {
+                    return (UnavailableTranslationEngine.Instance, "服务地址无效");
+                }
+                if (uri.Scheme == "http" && !uri.IsLoopback)
+                {
+                    return (UnavailableTranslationEngine.Instance, "为保护 API Key，远程服务必须使用 https");
+                }
+                var apiKey = SecretProtector.Unprotect(endpoint.ProtectedApiKey);
+                // Every off-device service needs an explicit key; only a loopback custom server may run without one.
+                if (apiKey.Length == 0 && (provider.NeedsApiKey() || !uri.IsLoopback))
+                {
+                    return (UnavailableTranslationEngine.Instance, "请填写 API Key");
+                }
+                var model = string.IsNullOrWhiteSpace(endpoint.Model) ? provider.DefaultModel() : endpoint.Model;
+                if (string.IsNullOrWhiteSpace(model))
+                {
+                    return (UnavailableTranslationEngine.Instance, "请填写模型名称");
+                }
+                var options = TranslationProviders.Options(provider, uri, model, apiKey);
+                return (new ChatCompletionTranslationEngine(options), $"已启用 {provider.DisplayName()}（{uri.Host}）");
+            }
+        }
+    }
+
+    private void Swap(ITranslationEngine engine)
+    {
+        var previous = Interlocked.Exchange(ref _engine, engine);
+        if (previous is IDisposable disposable)
+        {
+            // Let requests already in flight finish before the client goes away.
+            _ = Task.Delay(TimeSpan.FromSeconds(40)).ContinueWith(_ => disposable.Dispose(), TaskScheduler.Default);
+        }
+    }
+
+    private void SetStatus(string status)
+    {
+        lock (_lock)
+        {
+            if (_status == status)
+            {
+                return;
+            }
+            _status = status;
+        }
+        _statusChanged();
+    }
+
+    private static string ConfigKey(AppSettings s)
+    {
+        var endpoint = s.Endpoint(s.Provider);
+        return string.Join('\u001f',
+            s.Provider,
+            s.LlamaServerPath.Trim(),
+            s.LlamaModelPath.Trim(),
+            s.LlamaPort,
+            s.LlamaExternalUrl.Trim(),
+            s.Endpoint(TranslationProvider.LocalLlama).Model.Trim(),
+            endpoint.BaseUrl.Trim(),
+            endpoint.Model.Trim(),
+            endpoint.ProtectedApiKey);
+    }
+
+    public void Dispose()
+    {
+        _startup?.Cancel();
+        Swap(UnavailableTranslationEngine.Instance);
+        _llama.Dispose();
+    }
+}

@@ -30,5 +30,6 @@
     <ProjectReference Include="..\Glint.Core\Glint.Core.csproj" />
     <ProjectReference Include="..\Glint.Dictionary\Glint.Dictionary.csproj" />
     <ProjectReference Include="..\Glint.Platform\Glint.Platform.csproj" />
+    <ProjectReference Include="..\Glint.Inference\Glint.Inference.csproj" />
   </ItemGroup>
 </Project>

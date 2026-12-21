@@ -11,5 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Glint.Core\Glint.Core.csproj" />
     <ProjectReference Include="..\..\src\Glint.Dictionary\Glint.Dictionary.csproj" />
+    <ProjectReference Include="..\..\src\Glint.Inference\Glint.Inference.csproj" />
   </ItemGroup>
 </Project>

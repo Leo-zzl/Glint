@@ -4,6 +4,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Glint.Core;
+using Glint.Inference;
+using Glint.Platform;
+using Microsoft.Win32;
 
 namespace Glint.App;
 
@@ -14,6 +17,28 @@ public sealed class SettingsWindow : Window
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock _languageNote = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.DimGray, FontSize = 12 };
     private readonly CheckBox _enabled = new() { Content = "启用 Glint" };
+    private readonly TextBlock _modelStatus = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    private readonly TextBlock _modelTest = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Brushes.DimGray };
+    private readonly ComboBox _provider = new() { Width = 260 };
+    private readonly StackPanel _localPanel = new();
+    private readonly StackPanel _remotePanel = new();
+    private readonly TextBox _llamaServer = new() { Width = 260 };
+    private readonly TextBox _llamaModel = new() { Width = 260 };
+    private readonly TextBox _llamaPort = new() { Width = 80 };
+    private readonly TextBox _llamaUrl = new() { Width = 260 };
+    private readonly TextBox _llamaModelName = new() { Width = 260 };
+    private readonly TextBox _baseUrl = new() { Width = 300 };
+    private readonly TextBox _model = new() { Width = 300 };
+    private readonly PasswordBox _apiKey = new() { Width = 300 };
+    private readonly TextBlock _apiKeyNote = new() { FontSize = 12, Foreground = Brushes.DimGray };
+    private readonly TextBlock _privacyNote = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        FontSize = 12,
+        Foreground = Brushes.DarkOrange,
+        Text = "使用在线 API 时，当前候选词会发送到该服务商的服务器（只发送候选词，不发送正文；密码框中不读取）。公司电脑请先确认是否符合公司规定。",
+    };
+    private Button? _testButton;
     private bool _loading;
 
     public SettingsWindow(GlintApplication app)
@@ -77,6 +102,8 @@ public sealed class SettingsWindow : Window
         mode.SelectionChanged += (_, _) => Update(x => x.Mode = (TranslationMode)((ComboBoxItem)mode.SelectedItem).Tag);
         root.Children.Add(Section("语言与翻译", Row("目标语言", language), Row("翻译方式", mode), _languageNote));
 
+        root.Children.Add(BuildModelSection(s));
+
         var maxOptions = new ComboBox { Width = 80 };
         for (var i = 1; i <= 9; i++) maxOptions.Items.Add(i);
         maxOptions.SelectedItem = s.MaxOptions;
@@ -121,7 +148,7 @@ public sealed class SettingsWindow : Window
             "诊断",
             new TextBlock
             {
-                Text = "若输入拼音时没有出现译文：点击按钮后 8 秒内切到任意输入框，打几个拼音并用方向键切换几次候选，Glint 会记录候选窗口结构，用于适配你的输入法。",
+                Text = "若输入拼音时没有出现译文：点击按钮后 10 秒内切到输入框打拼音，然后每隔 1 秒按一次方向键切换候选，共 3～4 次，Glint 会记录候选窗口结构，用于适配你的输入法。",
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = Brushes.DimGray,
                 FontSize = 12,
@@ -130,6 +157,175 @@ public sealed class SettingsWindow : Window
         _loading = false;
         return new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 820 };
     }
+
+    private GroupBox BuildModelSection(AppSettings s)
+    {
+        foreach (var provider in Enum.GetValues<TranslationProvider>())
+        {
+            _provider.Items.Add(new ComboBoxItem { Content = provider.DisplayName(), Tag = provider });
+        }
+        _provider.SelectedIndex = (int)s.Provider;
+        _provider.SelectionChanged += (_, _) => LoadProviderFields(_app.Settings, SelectedProvider);
+
+        _localPanel.Children.Add(Hint("下载 llama.cpp 的 Windows 版（llama-…-bin-win-cpu-x64.zip），再准备一个 GGUF 模型文件，例如 Qwen3-1.7B 或 Qwen3-4B 的 Q4_K_M 量化版。Glint 会在后台启动 llama-server，只监听本机。"));
+        _localPanel.Children.Add(Row("llama-server.exe", FileRow(_llamaServer, "llama-server.exe|llama-server.exe|可执行文件 (*.exe)|*.exe")));
+        _localPanel.Children.Add(Row("模型文件 (.gguf)", FileRow(_llamaModel, "GGUF 模型 (*.gguf)|*.gguf")));
+        _localPanel.Children.Add(Row("端口", _llamaPort));
+        _localPanel.Children.Add(Hint("已经自己运行了 llama-server、Ollama 或 LM Studio？把上面的 llama-server.exe 留空，在下面填它的地址："));
+        _localPanel.Children.Add(Row("已运行服务地址", _llamaUrl));
+        _localPanel.Children.Add(Row("模型名称", _llamaModelName));
+        _localPanel.Children.Add(Hint("Ollama、LM Studio 需要填模型名称（如 qwen3:4b）；Glint 启动的 llama-server 不需要。"));
+
+        _remotePanel.Children.Add(Row("服务地址", _baseUrl));
+        _remotePanel.Children.Add(Row("模型", _model));
+        _remotePanel.Children.Add(Row("API Key", _apiKey));
+        _remotePanel.Children.Add(_apiKeyNote);
+        _remotePanel.Children.Add(_privacyNote);
+
+        var save = new Button { Content = "保存并应用", Padding = new Thickness(12, 4, 12, 4) };
+        save.Click += (_, _) =>
+        {
+            var draft = Draft();
+            _app.UpdateSettings(x => CopyModelSettings(draft, x));
+            _app.Models?.Reload(_app.Settings);
+            _apiKey.Clear();
+            Refresh();
+        };
+        _testButton = new Button { Content = "测试连接", Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(8, 0, 0, 0) };
+        _testButton.Click += async (_, _) => await TestAsync();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        buttons.Children.Add(save);
+        buttons.Children.Add(_testButton);
+
+        LoadProviderFields(s, s.Provider);
+        return Section(
+            "长句翻译模型",
+            Hint("词典只收录词和短语；长句和词典里没有的内容交给这里选择的模型翻译。"),
+            Row("翻译引擎", _provider),
+            _localPanel,
+            _remotePanel,
+            buttons,
+            _modelTest,
+            _modelStatus);
+    }
+
+    private TranslationProvider SelectedProvider =>
+        _provider.SelectedItem is ComboBoxItem { Tag: TranslationProvider provider } ? provider : TranslationProvider.None;
+
+    private void LoadProviderFields(AppSettings s, TranslationProvider provider)
+    {
+        _localPanel.Visibility = provider == TranslationProvider.LocalLlama ? Visibility.Visible : Visibility.Collapsed;
+        _remotePanel.Visibility = provider.IsRemote() ? Visibility.Visible : Visibility.Collapsed;
+        _testButton?.SetValue(IsEnabledProperty, provider != TranslationProvider.None);
+        _modelTest.Text = "";
+        _llamaServer.Text = s.LlamaServerPath;
+        _llamaModel.Text = s.LlamaModelPath;
+        _llamaPort.Text = s.LlamaPort.ToString();
+        _llamaUrl.Text = s.LlamaExternalUrl;
+        var localModel = s.Endpoint(TranslationProvider.LocalLlama).Model;
+        _llamaModelName.Text = localModel == TranslationProvider.LocalLlama.DefaultModel() ? "" : localModel;
+        if (provider.IsRemote())
+        {
+            var endpoint = s.Endpoint(provider);
+            _baseUrl.Text = endpoint.BaseUrl;
+            _model.Text = endpoint.Model;
+            _apiKey.Clear();
+            _apiKeyNote.Text = endpoint.ProtectedApiKey.Length > 0
+                ? "已保存 API Key（用 Windows 账户加密）。留空表示不修改。"
+                : "请填写 API Key（仅本机服务可留空），保存时用 Windows 账户加密。";
+        }
+    }
+
+    /// <summary>Current settings with the model fields from the form, not yet saved.</summary>
+    private AppSettings Draft()
+    {
+        var draft = _app.Settings.Clone();
+        var provider = SelectedProvider;
+        draft.Provider = provider;
+        draft.LlamaServerPath = _llamaServer.Text.Trim().Trim('"');
+        draft.LlamaModelPath = _llamaModel.Text.Trim().Trim('"');
+        draft.LlamaPort = int.TryParse(_llamaPort.Text, out var port) ? port : TranslationProviders.DefaultLlamaPort;
+        draft.LlamaExternalUrl = _llamaUrl.Text.Trim();
+        if (provider == TranslationProvider.LocalLlama)
+        {
+            draft.Endpoints[TranslationProvider.LocalLlama.ToString()] = new RemoteEndpoint
+            {
+                BaseUrl = "",
+                Model = _llamaModelName.Text.Trim(),
+            };
+        }
+        if (provider.IsRemote())
+        {
+            var saved = draft.Endpoint(provider);
+            draft.Endpoints[provider.ToString()] = new RemoteEndpoint
+            {
+                BaseUrl = _baseUrl.Text.Trim(),
+                Model = _model.Text.Trim(),
+                ProtectedApiKey = _apiKey.Password.Length > 0 ? SecretProtector.Protect(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
+            };
+        }
+        return draft;
+    }
+
+    private static void CopyModelSettings(AppSettings from, AppSettings to)
+    {
+        to.Provider = from.Provider;
+        to.LlamaServerPath = from.LlamaServerPath;
+        to.LlamaModelPath = from.LlamaModelPath;
+        to.LlamaPort = from.LlamaPort;
+        to.LlamaExternalUrl = from.LlamaExternalUrl;
+        to.Endpoints = from.Endpoints;
+    }
+
+    private async Task TestAsync()
+    {
+        if (_app.Models is not { } models || _testButton is null)
+        {
+            return;
+        }
+        var draft = Draft();
+        if (draft.Provider == TranslationProvider.LocalLlama && draft.LlamaServerPath.Length > 0)
+        {
+            // Testing a Glint-managed server needs it running: save first.
+            _app.UpdateSettings(x => CopyModelSettings(draft, x));
+            _apiKey.Clear();
+        }
+        _testButton.IsEnabled = false;
+        _modelTest.Text = "正在测试…";
+        try
+        {
+            _modelTest.Text = await models.TestAsync(draft);
+        }
+        finally
+        {
+            _testButton.IsEnabled = true;
+        }
+    }
+
+    private static UIElement FileRow(TextBox box, string filter)
+    {
+        var browse = new Button { Content = "浏览…", Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(6, 0, 0, 0) };
+        browse.Click += (_, _) =>
+        {
+            var dialog = new OpenFileDialog { Filter = filter, CheckFileExists = true };
+            if (dialog.ShowDialog() == true)
+            {
+                box.Text = dialog.FileName;
+            }
+        };
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        panel.Children.Add(box);
+        panel.Children.Add(browse);
+        return panel;
+    }
+
+    private static TextBlock Hint(string text) => new()
+    {
+        Text = text,
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = Brushes.DimGray,
+        FontSize = 12,
+    };
 
     private CheckBox LaunchAtLoginBox()
     {
@@ -177,9 +373,10 @@ public sealed class SettingsWindow : Window
         // The tray can pause/resume while this window exists; keep the checkbox in sync.
         _enabled.IsChecked = s.Enabled;
         _status.Text = _app.StatusText;
+        _modelStatus.Text = _app.ModelStatusText;
         _languageNote.Text = s.Target == TranslationTarget.English
-            ? "英语使用内置 CC-CEDICT 与 ECDICT 词典，离线可用。短句翻译需要本地模型（后续版本）。"
-            : $"{s.Target.ChineseDisplayName()}需要本地翻译模型，Windows 版尚未提供，选择后暂时不会显示译文。";
+            ? "英语的词和短语使用内置 CC-CEDICT 与 ECDICT 词典，离线可用；长句由下面的翻译模型处理。"
+            : $"{s.Target.ChineseDisplayName()}没有内置词典，全部由下面的翻译模型处理。";
     }
 
     private static GroupBox Section(string title, params UIElement[] children)

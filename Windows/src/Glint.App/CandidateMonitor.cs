@@ -160,7 +160,8 @@ public sealed class CandidateMonitor : IDisposable
                 var router = _router();
                 var result = await _memo.GetOrAddAsync(
                     TranslationMemo.Key(request, mode, includeAlternatives),
-                    () => router.RouteAsync(request, mode, includeAlternatives, CancellationToken.None));
+                    token => router.RouteAsync(request, mode, includeAlternatives, token),
+                    cts.Token);
                 if (cts.IsCancellationRequested || _tracker.Revision != revision)
                 {
                     return;
@@ -192,6 +193,15 @@ public sealed class CandidateMonitor : IDisposable
             catch (Exception error)
             {
                 Log.Write($"translation failed: {error.GetType().Name}");
+                // Runtime errors hide the translation silently instead of leaving stale text.
+                await _ui.InvokeAsync(() =>
+                {
+                    if (!cts.IsCancellationRequested && _tracker.Revision == revision)
+                    {
+                        _hud.HideHud();
+                        _hudVisible = false;
+                    }
+                });
             }
         });
     }
