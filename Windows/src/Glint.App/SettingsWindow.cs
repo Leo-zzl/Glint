@@ -26,6 +26,7 @@ public sealed class SettingsWindow : Window
     private readonly TextBox _llamaModel = new() { Width = 260 };
     private readonly TextBox _llamaPort = new() { Width = 80 };
     private readonly TextBox _llamaUrl = new() { Width = 260 };
+    private readonly TextBox _llamaModelName = new() { Width = 260 };
     private readonly TextBox _baseUrl = new() { Width = 300 };
     private readonly TextBox _model = new() { Width = 300 };
     private readonly PasswordBox _apiKey = new() { Width = 300 };
@@ -172,6 +173,8 @@ public sealed class SettingsWindow : Window
         _localPanel.Children.Add(Row("端口", _llamaPort));
         _localPanel.Children.Add(Hint("已经自己运行了 llama-server、Ollama 或 LM Studio？把上面的 llama-server.exe 留空，在下面填它的地址："));
         _localPanel.Children.Add(Row("已运行服务地址", _llamaUrl));
+        _localPanel.Children.Add(Row("模型名称", _llamaModelName));
+        _localPanel.Children.Add(Hint("Ollama、LM Studio 需要填模型名称（如 qwen3:4b）；Glint 启动的 llama-server 不需要。"));
 
         _remotePanel.Children.Add(Row("服务地址", _baseUrl));
         _remotePanel.Children.Add(Row("模型", _model));
@@ -218,6 +221,8 @@ public sealed class SettingsWindow : Window
         _llamaModel.Text = s.LlamaModelPath;
         _llamaPort.Text = s.LlamaPort.ToString();
         _llamaUrl.Text = s.LlamaExternalUrl;
+        var localModel = s.Endpoint(TranslationProvider.LocalLlama).Model;
+        _llamaModelName.Text = localModel == TranslationProvider.LocalLlama.DefaultModel() ? "" : localModel;
         if (provider.IsRemote())
         {
             var endpoint = s.Endpoint(provider);
@@ -240,6 +245,14 @@ public sealed class SettingsWindow : Window
         draft.LlamaModelPath = _llamaModel.Text.Trim().Trim('"');
         draft.LlamaPort = int.TryParse(_llamaPort.Text, out var port) ? port : TranslationProviders.DefaultLlamaPort;
         draft.LlamaExternalUrl = _llamaUrl.Text.Trim();
+        if (provider == TranslationProvider.LocalLlama)
+        {
+            draft.Endpoints[TranslationProvider.LocalLlama.ToString()] = new RemoteEndpoint
+            {
+                BaseUrl = "",
+                Model = _llamaModelName.Text.Trim(),
+            };
+        }
         if (provider.IsRemote())
         {
             var saved = draft.Endpoint(provider);

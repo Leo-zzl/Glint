@@ -193,6 +193,15 @@ public sealed class CandidateMonitor : IDisposable
             catch (Exception error)
             {
                 Log.Write($"translation failed: {error.GetType().Name}");
+                // Runtime errors hide the translation silently instead of leaving stale text.
+                await _ui.InvokeAsync(() =>
+                {
+                    if (!cts.IsCancellationRequested && _tracker.Revision == revision)
+                    {
+                        _hud.HideHud();
+                        _hudVisible = false;
+                    }
+                });
             }
         });
     }

@@ -16,6 +16,8 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
     private readonly LlamaServerHost _llama = new();
     private readonly object _lock = new();
     private ITranslationEngine _engine = UnavailableTranslationEngine.Instance;
+    // Completed with true once the engine can take requests, false if it never will.
+    private Task<bool> _ready = Task.FromResult(true);
     private string? _configKey;
     private CancellationTokenSource? _startup;
     private string _status = "";
@@ -34,6 +36,12 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
 
     public async Task<TranslationResult?> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
     {
+        var ready = Volatile.Read(ref _ready);
+        // A candidate that settles while the local model is loading waits for it instead of failing.
+        if (!await ready.WaitAsync(cancellationToken))
+        {
+            return null;
+        }
         var engine = Volatile.Read(ref _engine);
         try
         {
@@ -41,10 +49,11 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         }
         catch (TranslationEngineException error)
         {
-            // Shown in settings only; the log records the type, never candidate text.
+            // Runtime failures are silent misses (the HUD hides). The reason is shown in
+            // settings only; the log records no candidate text.
             Log.Write("model request failed");
             SetStatus($"上次请求失败：{error.Message}");
-            throw;
+            return null;
         }
     }
 
@@ -70,35 +79,44 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         }
 
         var (engine, status) = Build(settings, out var startLocalServer);
+        if (!startLocalServer)
+        {
+            Volatile.Write(ref _ready, Task.FromResult(true));
+            Swap(engine);
+            SetStatus(status);
+            return;
+        }
+
+        var readiness = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _ready, readiness.Task);
         Swap(engine);
         SetStatus(status);
-
-        if (startLocalServer)
+        var port = settings.LlamaPort;
+        var error = _llama.Start(settings.LlamaServerPath.Trim(), settings.LlamaModelPath.Trim(), port);
+        if (error is not null)
         {
-            var port = settings.LlamaPort;
-            var error = _llama.Start(settings.LlamaServerPath.Trim(), settings.LlamaModelPath.Trim(), port);
-            if (error is not null)
-            {
-                SetStatus(error);
-                return;
-            }
-            var cts = new CancellationTokenSource();
-            _startup = cts;
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var failure = await _llama.WaitReadyAsync(port, TimeSpan.FromMinutes(3), cts.Token);
-                    if (!cts.IsCancellationRequested)
-                    {
-                        SetStatus(failure ?? "本地模型已就绪");
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                }
-            });
+            readiness.TrySetResult(false);
+            SetStatus(error);
+            return;
         }
+        var cts = new CancellationTokenSource();
+        _startup = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var failure = await _llama.WaitReadyAsync(port, TimeSpan.FromMinutes(3), cts.Token);
+                readiness.TrySetResult(failure is null);
+                if (!cts.IsCancellationRequested)
+                {
+                    SetStatus(failure ?? "本地模型已就绪");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                readiness.TrySetResult(false);
+            }
+        });
     }
 
     /// <summary>Translates a sample sentence with the given (possibly unsaved) settings.</summary>
@@ -108,7 +126,12 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         {
             return "未选择翻译模型。";
         }
-        var (engine, status) = Build(settings, out _);
+        var (engine, status) = Build(settings, out var managed);
+        if (managed && !await Volatile.Read(ref _ready))
+        {
+            (engine as IDisposable)?.Dispose();
+            return $"测试失败：{Status}";
+        }
         if (engine is not ChatCompletionTranslationEngine chat)
         {
             return status;
@@ -157,11 +180,15 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                         : settings.LlamaExternalUrl.Trim();
                     status = $"使用已运行的本地服务 {url}";
                 }
-                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                // The local option must never send candidates off this computer.
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || !uri.IsLoopback)
                 {
-                    return (UnavailableTranslationEngine.Instance, "本地服务地址无效");
+                    startLocalServer = false;
+                    return (UnavailableTranslationEngine.Instance, "本地服务地址必须指向本机（127.0.0.1 或 localhost）");
                 }
-                var options = TranslationProviders.Options(provider, uri, TranslationProviders.DefaultModel(provider), null);
+                // Ollama and LM Studio resolve the model by name; llama-server ignores it.
+                var localModel = startLocalServer ? "" : settings.Endpoint(provider).Model;
+                var options = TranslationProviders.Options(provider, uri, localModel, null);
                 return (new ChatCompletionTranslationEngine(options), status);
             }
             default:
@@ -224,6 +251,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
             s.LlamaModelPath.Trim(),
             s.LlamaPort,
             s.LlamaExternalUrl.Trim(),
+            s.Endpoint(TranslationProvider.LocalLlama).Model.Trim(),
             endpoint.BaseUrl.Trim(),
             endpoint.Model.Trim(),
             endpoint.ProtectedApiKey);
