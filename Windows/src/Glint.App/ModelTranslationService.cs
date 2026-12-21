@@ -57,6 +57,22 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         }
     }
 
+    /// <summary>
+    /// Rebuilds an online engine even when its settings are unchanged, so a changed Windows
+    /// proxy takes effect. A local server is left running.
+    /// </summary>
+    public void Reload(AppSettings settings)
+    {
+        if (settings.Provider.IsRemote())
+        {
+            lock (_lock)
+            {
+                _configKey = null;
+            }
+        }
+        Apply(settings);
+    }
+
     /// <summary>Applies the model part of the settings; cheap when nothing relevant changed.</summary>
     public void Apply(AppSettings settings)
     {
@@ -149,13 +165,14 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
                 var raw = await chat.CompleteAsync(SampleSentence, settings.Target, CancellationToken.None);
                 var elapsed = (DateTime.UtcNow - started).TotalSeconds;
                 var cleaned = LlmTranslationPrompt.Clean(raw, settings.Target);
+                var route = SystemProxy.Describe(chat.Options.BaseUrl);
                 return cleaned is null
-                    ? "连接成功，但模型没有给出可用译文，请换一个模型试试。"
-                    : $"连接成功（{elapsed:0.0} 秒）：{SampleSentence} → {cleaned}";
+                    ? $"连接成功（{route}），但模型没有给出可用译文，请换一个模型试试。"
+                    : $"连接成功（{route}，{elapsed:0.0} 秒）：{SampleSentence} → {cleaned}";
             }
             catch (TranslationEngineException error)
             {
-                return $"测试失败：{error.Message}";
+                return $"测试失败（{SystemProxy.Describe(chat.Options.BaseUrl)}）：{error.Message}";
             }
         }
     }

@@ -187,6 +187,7 @@ public sealed class SettingsWindow : Window
         {
             var draft = Draft();
             _app.UpdateSettings(x => CopyModelSettings(draft, x));
+            _app.Models?.Reload(_app.Settings);
             _apiKey.Clear();
             Refresh();
         };

@@ -59,7 +59,10 @@ public sealed class ChatCompletionTranslationEngine : ITranslationEngine, IDispo
             // A local server must never go through the corporate proxy.
             handler = new SocketsHttpHandler
             {
+                // Remote services go through the Windows system proxy (Settings > Network >
+                // Proxy, including PAC/auto-detect); a local server never does.
                 UseProxy = !options.IsLoopback,
+                Proxy = options.IsLoopback ? null : SystemProxy.Create(),
                 // Corporate proxies usually want the signed-in Windows account.
                 DefaultProxyCredentials = CredentialCache.DefaultCredentials,
                 AutomaticDecompression = DecompressionMethods.All,

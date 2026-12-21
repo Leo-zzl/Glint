@@ -28,6 +28,8 @@ Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏�
 | Kimi Code API | 地址 `https://api.kimi.com/coding/v1`，模型 `kimi-for-coding`，需要 Kimi 会员的 Kimi Code API Key。该接口面向编程工具，如被拒绝可改用“其他 OpenAI 兼容服务”填月之暗面开放平台地址。 |
 | 其他 OpenAI 兼容服务 | 任意 `/chat/completions` 兼容接口。 |
 
+在线 API 走 Windows 系统代理（设置 → 网络和 Internet → 代理，支持手动代理、PAC 脚本和自动检测，用当前 Windows 账户做代理认证）；本地模型始终本机直连。“测试连接”会显示实际走的是哪个代理。修改系统代理后点一次“保存并应用”即可生效。
+
 API Key 用 Windows DPAPI 按当前用户加密后保存在 `settings.json`，换电脑或换账户需要重新填写。
 使用在线 API 时，只有当前候选词会发给服务商；密码框中不读取候选。候选停留 250 ms 后才发送请求，
 快速切换候选不会产生请求。
