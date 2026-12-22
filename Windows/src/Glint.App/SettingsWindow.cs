@@ -121,6 +121,9 @@ public sealed class SettingsWindow : Window
         var pos = new CheckBox { Content = "显示词性（仅英语）", IsChecked = s.ShowPartsOfSpeech };
         pos.Click += (_, _) => Update(x => x.ShowPartsOfSpeech = pos.IsChecked == true);
 
+        var clickToInsert = new CheckBox { Content = "点击浮窗里的译文直接上屏（替换正在输入的拼音）", IsChecked = s.ClickToInsert };
+        clickToInsert.Click += (_, _) => Update(x => x.ClickToInsert = clickToInsert.IsChecked == true);
+
         var position = new ComboBox { Width = 160 };
         position.Items.Add(new ComboBoxItem { Content = "自动", Tag = HudPositionPreference.Auto });
         position.Items.Add(new ComboBoxItem { Content = "候选栏上方", Tag = HudPositionPreference.Above });
@@ -138,6 +141,7 @@ public sealed class SettingsWindow : Window
             "显示与触发",
             Row("最多显示释义", maxOptions),
             pos,
+            clickToInsert,
             Row("显示位置", position),
             Row("字号", fontSize),
             Row("停顿后翻译 (ms)", dwell)));

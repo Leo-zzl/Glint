@@ -85,6 +85,14 @@ public sealed class GlintApplication : Application
         _hud = new HudWindow { Left = -32000, Top = -32000 };
         _hud.EnsureCreated();
         _monitor = new CandidateMonitor(Dispatcher, _hud, () => Settings, () => _router!);
+        _hud.SetClickable(Settings.ClickToInsert);
+        _hud.OptionClicked += text =>
+        {
+            if (Settings.ClickToInsert)
+            {
+                _monitor?.Insert(text);
+            }
+        };
         _monitor.Start();
 
         CreateTray();
@@ -134,6 +142,7 @@ public sealed class GlintApplication : Application
             }
             _monitor?.StartSession(copy);
         }
+        _hud?.SetClickable(copy.ClickToInsert);
         RefreshTray();
         _window?.Refresh();
     }
