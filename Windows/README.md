@@ -2,13 +2,13 @@
 
 Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏旁，不打断输入，不替换输入法。
 
-> 状态：第 1 阶段（预览）。英语词典翻译、候选读取、悬浮窗、托盘和设置已实现；
-> 本地模型翻译、朗读、插入译文和快捷键在后续阶段加入。
+**预览版**　默认使用离线英语词典。长句、词典未收录的内容和其他目标语言需要配置翻译模型。可选择本机 Ollama、llama.cpp 或在线 API。
 
-## 使用
+## 下载安装
 
-1. 解压 `Glint-win-x64.zip`（ARM 设备用 `Glint-win-arm64.zip`），双击 `Glint.exe`。
-   首次运行如被 SmartScreen 拦截，点“更多信息 → 仍要运行”（安装包未签名）。
+登录 GitHub，在 [Windows 工作流](https://github.com/Leo-zzl/Glint/actions/workflows/windows.yml) 中打开 `main` 分支最近一次成功的构建，在 **Artifacts** 下载适合设备的压缩包。Intel 或 AMD 电脑选 `Glint-win-x64`，ARM 电脑选 `Glint-win-arm64`。如果构建产物已过期，可按下方说明从源码构建。
+
+1. 解压下载文件，再解压里面的 `Glint-win-x64.zip` 或 `Glint-win-arm64.zip`。保留 `Glint` 文件夹中的词典和其他文件，双击 `Glint.exe`。预览版未签名，运行前请核对下载来源。
 2. 切换到 **微软拼音**，在任意输入框打“nihao”，候选栏旁出现 `hello` 即成功。
 3. Glint 常驻系统托盘：左键打开设置，右键可暂停、导出诊断信息或退出。
 4. 没有出现译文时：设置页点“导出候选窗口诊断信息”，10 秒内打拼音并每隔 1 秒按一次方向键切换候选，
@@ -18,12 +18,13 @@ Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏�
 
 ## 长句翻译模型
 
-内置词典只收录词和短语。长句和词典里没有的内容，需要在设置页“长句翻译模型”里选一个引擎，
-填好后点“测试连接”，再点“保存并应用”。
+在设置页“长句翻译模型”里选择翻译引擎，填好后点“测试连接”，再点“保存并应用”。
+
+切换目标语言、翻译模式或保存模型设置时，Glint 会隐藏旧译文并取消当前翻译。若输入法仍显示同一候选词，候选停留达到设置的时长后会按新设置重新翻译。暂停翻译也会隐藏浮窗。
 
 | 引擎 | 说明 |
 | --- | --- |
-| 本地 llama 模型 | 离线，候选词不出本机。下载 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-…-bin-win-cpu-x64.zip`（ARM 设备用 `win-cpu-arm64`），再准备一个 GGUF 模型（推荐 Qwen3-1.7B 或 Qwen3-4B 的 `Q4_K_M`）。在设置里选择 `llama-server.exe` 和 `.gguf` 文件，Glint 会在后台启动服务（只监听 127.0.0.1），退出 Glint 时一起关闭。已经在用 Ollama、LM Studio 或自己运行的 llama-server，可以把 exe 留空，直接填服务地址（如 `http://127.0.0.1:11434/v1`，只能是本机地址）和模型名称（如 `qwen3:4b`）。模型加载完成前停在候选上的句子会等加载好再翻译。 |
+| 本地 llama 模型 | 离线，候选词不出本机。下载 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-…-bin-win-cpu-x64.zip`（ARM 设备用 `win-cpu-arm64`），再准备一个 GGUF 模型（推荐 Qwen3-1.7B 或 Qwen3-4B 的 `Q4_K_M`）。在设置里选择 `llama-server.exe` 和 `.gguf` 文件，Glint 会在后台启动服务（只监听 127.0.0.1），退出 Glint 时一起关闭。已在本机运行 LM Studio 或 llama-server 时，可以把 exe 留空，直接填本机服务地址和模型名称。模型加载完成前停在候选上的句子会等加载好再翻译。 |
 | 本地 Ollama 模型（推荐） | 离线，候选词不出本机。安装 [Ollama](https://ollama.com) 后运行 `ollama pull translategemma:4b`（约 3.3 GB），在设置里选“本地 Ollama 模型”，默认地址 `http://127.0.0.1:11434/v1`、模型 `translategemma:4b`，直接点“保存并应用”。Glint 对 TranslateGemma 自动使用它专用的翻译提示词（单条用户消息、标明源语言和目标语言代码），保存后会在后台预加载模型。也可以换成 `translategemma:12b`。 |
 | DeepSeek API | 地址 `https://api.deepseek.com`，模型 `deepseek-flash`，请求时关闭思考模式以加快速度。需要 DeepSeek 开放平台的 API Key。 |
 | Kimi Code API | 地址 `https://api.kimi.com/coding/v1`，模型 `kimi-for-coding`，需要 Kimi 会员的 Kimi Code API Key。该接口面向编程工具，如被拒绝可改用“其他 OpenAI 兼容服务”填月之暗面开放平台地址。 |
@@ -33,9 +34,10 @@ Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏�
 
 选 DeepSeek、Kimi 或其他在线服务时，可以把“在线不可用时改用”设成“本地 Ollama”：在线接口出错或 8 秒内没响应，就改用本机 Ollama 的 TranslateGemma，并在随后 60 秒内直接用本机模型，之后再试在线接口；两者都不可用就不显示译文。备用 Ollama 沿用“本地 Ollama 模型”里保存的地址和模型（默认 `127.0.0.1:11434`、`translategemma:4b`）。
 
-API Key 用 Windows DPAPI 按当前用户加密后保存在 `settings.json`，换电脑或换账户需要重新填写。
-使用在线 API 时，只有当前候选词会发给服务商；密码框中不读取候选。候选停留 250 ms 后才发送请求，
-快速切换候选不会产生请求。
+### 在线翻译与隐私
+
+在线翻译默认关闭。API Key 用 Windows DPAPI 按当前用户加密后保存在 `settings.json`，换电脑或换账户需要重新填写。
+启用在线 API 后，需要模型翻译的当前候选词会发送给服务商，不发送输入框正文。密码框中跳过候选读取。候选词达到设置的停留时长后，在线请求还会额外等待 250 ms。候选词可能在确认上屏前发出，取消翻译无法撤回已经发送的内容。若希望候选词始终留在本机，请只用内置词典或本地模型。
 
 ## 输入法支持
 

@@ -95,12 +95,23 @@ public sealed class GlintApplication : Application
         }
     }
 
-    public void UpdateSettings(Action<AppSettings> change)
+    public void UpdateSettings(Action<AppSettings> change, bool reloadModels = false)
     {
+        Dispatcher.VerifyAccess();
+        var previous = Settings;
+        var copy = previous.Clone();
+        change(copy);
+        // Provider verification and display preferences must not restart a translation.
+        var restart = reloadModels || previous.Enabled != copy.Enabled
+            || previous.Target != copy.Target || previous.Mode != copy.Mode
+            || previous.DwellMilliseconds != copy.DwellMilliseconds
+            || ModelTranslationService.ConfigKey(previous) != ModelTranslationService.ConfigKey(copy);
+        if (restart)
+        {
+            _monitor?.StopSession();
+        }
         lock (_settingsLock)
         {
-            var copy = _settings.Clone();
-            change(copy);
             _settings = copy;
             try
             {
@@ -111,8 +122,18 @@ public sealed class GlintApplication : Application
                 Log.Write($"settings save failed: {error.GetType().Name}");
             }
         }
-        _models?.Apply(Settings);
-        _monitor?.ClearCache();
+        if (restart)
+        {
+            if (reloadModels)
+            {
+                _models?.Reload(copy);
+            }
+            else
+            {
+                _models?.Apply(copy);
+            }
+            _monitor?.StartSession(copy);
+        }
         RefreshTray();
         _window?.Refresh();
     }
