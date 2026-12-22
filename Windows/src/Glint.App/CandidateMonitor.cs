@@ -32,6 +32,12 @@ public sealed class CandidateMonitor : IDisposable
     private volatile bool _hasCandidate;
     private int _inserting;
 
+    /// <summary>
+    /// What the HUD currently offers for insertion: the translation's token (cancelled as soon as
+    /// the candidate changes or ends) and the window the candidate was typed in. UI thread only.
+    /// </summary>
+    private (CancellationToken Candidate, IntPtr Window)? _offer;
+
     public CandidateMonitor(Dispatcher ui, HudWindow hud, Func<AppSettings> settings, Func<SmartRouter> router)
     {
         _ui = ui;
@@ -166,6 +172,7 @@ public sealed class CandidateMonitor : IDisposable
         var request = new TranslationRequest(candidate, new TranslationDirection(target));
         var includeAlternatives = target.SupportsMultipleMeanings();
         var caret = InputContext.CaretRect();
+        var window = Native.GetForegroundWindow();
         _ = Task.Run(async () =>
         {
             try
@@ -197,6 +204,7 @@ public sealed class CandidateMonitor : IDisposable
                     var settings = _settings();
                     _hud.SetContent(new TranslationResult(displayable), settings);
                     _hud.ShowAt(snapshot, caret, settings);
+                    _offer = (cancellation, window);
                 });
             }
             catch (OperationCanceledException)
@@ -243,11 +251,15 @@ public sealed class CandidateMonitor : IDisposable
         _ui.VerifyAccess();
         var session = _session;
         var target = Native.GetForegroundWindow();
-        if (session is null || !_hasCandidate || Native.ProcessId(target) == _ownPid
+        // The click must belong to the candidate the HUD is showing, typed in the window in front.
+        if (session is null || !_hasCandidate || _offer is not { } offer
+            || offer.Candidate.IsCancellationRequested || offer.Window != target
+            || Native.ProcessId(target) == _ownPid
             || Interlocked.Exchange(ref _inserting, 1) == 1)
         {
             return;
         }
+        _offer = null;
         _hud.HideHud();
         // Not re-checking the candidate itself: Esc is meant to make it disappear.
         bool MayInsert() => ReferenceEquals(_session, session) && !session.IsInvalidated

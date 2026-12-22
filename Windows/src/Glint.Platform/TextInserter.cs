@@ -15,6 +15,7 @@ public static class TextInserter
         Inserted,
         Empty,
         TargetChanged,
+        ModifierHeld,
         Blocked,
     }
 
@@ -33,6 +34,11 @@ public static class TextInserter
         {
             return Outcome.TargetChanged;
         }
+        // A held Ctrl/Alt/Shift/Win would turn Esc into a shortcut (Ctrl+Esc opens Start).
+        if (ModifierHeld())
+        {
+            return Outcome.ModifierHeld;
+        }
         if (!Send(KeyInputs(VK_ESCAPE)))
         {
             return Outcome.Blocked;
@@ -41,6 +47,10 @@ public static class TextInserter
         if (GetForegroundWindow() != target || !mayInsert())
         {
             return Outcome.TargetChanged;
+        }
+        if (ModifierHeld())
+        {
+            return Outcome.ModifierHeld;
         }
         return Send(UnicodeInputs(text)) ? Outcome.Inserted : Outcome.Blocked;
     }
@@ -56,6 +66,10 @@ public static class TextInserter
         }
         return inputs;
     }
+
+    private static readonly int[] Modifiers = [0x10, 0x11, 0x12, 0x5B, 0x5C]; // Shift, Ctrl, Alt, LWin, RWin
+
+    private static bool ModifierHeld() => Modifiers.Any(vk => (GetAsyncKeyState(vk) & 0x8000) != 0);
 
     private static INPUT[] KeyInputs(ushort virtualKey) =>
         [Key(virtualKey, 0, 0), Key(virtualKey, 0, KEYEVENTF_KEYUP)];
@@ -116,4 +130,7 @@ public static class TextInserter
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
 }
