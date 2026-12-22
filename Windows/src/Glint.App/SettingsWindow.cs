@@ -202,8 +202,7 @@ public sealed class SettingsWindow : Window
         save.Click += (_, _) =>
         {
             var draft = Draft();
-            _app.UpdateSettings(x => CopyModelSettings(draft, x));
-            _app.Models?.Reload(_app.Settings);
+            _app.UpdateSettings(x => CopyModelSettings(draft, x), reloadModels: true);
             _apiKey.Clear();
             Refresh();
         };
@@ -363,7 +362,7 @@ public sealed class SettingsWindow : Window
         if (draft.Provider == TranslationProvider.LocalLlama && draft.LlamaServerPath.Length > 0)
         {
             // Testing a Glint-managed server needs it running: save first.
-            _app.UpdateSettings(x => CopyModelSettings(draft, x));
+            _app.UpdateSettings(x => CopyModelSettings(draft, x), reloadModels: true);
             _apiKey.Clear();
         }
         _testButton.IsEnabled = false;

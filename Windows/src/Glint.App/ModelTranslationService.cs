@@ -402,7 +402,7 @@ public sealed class ModelTranslationService : ITranslationEngine, IDisposable
         _statusChanged();
     }
 
-    private static string ConfigKey(AppSettings s)
+    internal static string ConfigKey(AppSettings s)
     {
         var endpoint = s.Endpoint(s.Provider);
         return string.Join('\u001f',
