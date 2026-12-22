@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="Windows/README.md"><img alt="Windows 11 预览版" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-2F7DFF?style=flat-square"></a>
+  <a href="https://github.com/Leo-zzl/Glint/releases/tag/v1.0"><img alt="Windows 11 v1.0" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-2F7DFF?style=flat-square"></a>
   <img alt="macOS 15+" src="https://img.shields.io/badge/macOS-15%2B-24292F?logo=apple&logoColor=white&style=flat-square">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple_Silicon-arm64-57606A?style=flat-square">
 </p>
@@ -14,10 +14,10 @@ Glint 是一款为中文母语者打造的英语学习工具，也支持其他�
 
 本仓库在 [jsogn/Glint](https://github.com/jsogn/Glint) 的基础上增加了 Windows 版本。下方的 Windows 构建来自本仓库，macOS 安装包和 Homebrew 配方由上游提供。
 
-## Windows 11 预览版
+## Windows 11 v1.0
 
-1. 登录 GitHub，打开本仓库的 [Windows 构建记录](https://github.com/Leo-zzl/Glint/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建。
-2. 在页面底部的 **Artifacts** 下载 `Glint-win-x64`（Intel 或 AMD）或 `Glint-win-arm64`（ARM）。解压下载文件和其中的同名 ZIP，保留整个 `Glint` 文件夹，运行 `Glint.exe`。
+1. 从 [Windows 11 v1.0 发布页](https://github.com/Leo-zzl/Glint/releases/tag/v1.0) 下载压缩包。Intel 或 AMD 电脑选 `Glint-v1.0-win-x64.zip`，ARM 电脑选 `Glint-v1.0-win-arm64.zip`。
+2. 解压到新文件夹，保留 `Glint` 目录中的词典和其他文件，双击 `Glint.exe`。程序未签名，可用发布页的 `SHA256SUMS.txt` 校验下载文件。
 3. 切换到微软拼音，输入 `nihao`，在候选栏选中“你好”即可看到英文释义。
 
 默认只使用本地英语词典。翻译长句或学习其他语言时，可安装 [Ollama](https://ollama.com)，运行 `ollama pull translategemma:4b`，再到 **长句翻译模型** 选择本地 Ollama，点击 **保存并应用**。

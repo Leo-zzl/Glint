@@ -2,16 +2,15 @@
 
 Glint 的 Windows 11 版本。输入中文拼音时，译文显示在候选栏旁，不打断输入，不替换输入法。
 
-**预览版**　默认使用离线英语词典。长句、词典未收录的内容和其他目标语言需要配置翻译模型。可选择本机 Ollama、llama.cpp 或在线 API。
+**v1.0**　默认使用离线英语词典。长句、词典未收录的内容和其他目标语言需要配置翻译模型。可选择本机 Ollama、llama.cpp 或在线 API。
 
 ## 下载安装
 
-登录 GitHub，在 [Windows 工作流](https://github.com/Leo-zzl/Glint/actions/workflows/windows.yml) 中打开 `main` 分支最近一次成功的构建，在 **Artifacts** 下载适合设备的压缩包。Intel 或 AMD 电脑选 `Glint-win-x64`，ARM 电脑选 `Glint-win-arm64`。如果构建产物已过期，可按下方说明从源码构建。
-
-1. 解压下载文件，再解压里面的 `Glint-win-x64.zip` 或 `Glint-win-arm64.zip`。保留 `Glint` 文件夹中的词典和其他文件，双击 `Glint.exe`。预览版未签名，运行前请核对下载来源。
-2. 切换到 **微软拼音**，在任意输入框打“nihao”，候选栏旁出现 `hello` 即成功。
-3. Glint 常驻系统托盘：左键打开设置，右键可暂停、导出诊断信息或退出。
-4. 没有出现译文时：设置页点“导出候选窗口诊断信息”，10 秒内打拼音并每隔 1 秒按一次方向键切换候选，
+1. 从 [Windows 11 v1.0 发布页](https://github.com/Leo-zzl/Glint/releases/tag/v1.0) 下载压缩包。Intel 或 AMD 电脑选 `Glint-v1.0-win-x64.zip`，ARM 电脑选 `Glint-v1.0-win-arm64.zip`。
+2. 解压到新文件夹，保留 `Glint` 目录中的词典和其他文件，双击 `Glint.exe`。程序未签名，可用发布页的 `SHA256SUMS.txt` 校验下载文件。
+3. 切换到 **微软拼音**，在任意输入框打“nihao”，候选栏旁出现 `hello` 即成功。
+4. Glint 常驻系统托盘：左键打开设置，右键可暂停、导出诊断信息或退出。
+5. 没有出现译文时：设置页点“导出候选窗口诊断信息”，10 秒内打拼音并每隔 1 秒按一次方向键切换候选，
    生成的 `glint-diagnostics-*.txt` 会记录候选窗口结构，用于适配你的输入法。
 
 数据和日志位于 `%APPDATA%\Glint`。日志只记录启动、退出和错误类型，不记录候选文字或译文。
