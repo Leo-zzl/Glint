@@ -20,6 +20,9 @@ public sealed class AppSettings
     public int MaxOptions { get; set; } = 4;
     public bool ShowPartsOfSpeech { get; set; } = true;
 
+    /// <summary>Clicking a translation in the HUD replaces the pinyin being typed with it.</summary>
+    public bool ClickToInsert { get; set; } = true;
+
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public HudPositionPreference Position { get; set; } = HudPositionPreference.Auto;
 

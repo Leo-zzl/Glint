@@ -29,6 +29,14 @@ public sealed class CandidateMonitor : IDisposable
     private CandidateReader? _reader;
     private InputContext.SecureFocusTracker? _secureFocus;
     private int _misses;
+    private volatile bool _hasCandidate;
+    private int _inserting;
+
+    /// <summary>
+    /// What the HUD currently offers for insertion: the translation's token (cancelled as soon as
+    /// the candidate changes or ends) and the window the candidate was typed in. UI thread only.
+    /// </summary>
+    private (CancellationToken Candidate, IntPtr Window)? _offer;
 
     public CandidateMonitor(Dispatcher ui, HudWindow hud, Func<AppSettings> settings, Func<SmartRouter> router)
     {
@@ -123,6 +131,7 @@ public sealed class CandidateMonitor : IDisposable
             return ActiveIntervalMs;
         }
         _misses = 0;
+        _hasCandidate = true;
 
         var now = _clock.ElapsedMilliseconds;
         switch (session.Observe(snapshot.Text, snapshot.ItemRect, now))
@@ -163,6 +172,7 @@ public sealed class CandidateMonitor : IDisposable
         var request = new TranslationRequest(candidate, new TranslationDirection(target));
         var includeAlternatives = target.SupportsMultipleMeanings();
         var caret = InputContext.CaretRect();
+        var window = Native.GetForegroundWindow();
         _ = Task.Run(async () =>
         {
             try
@@ -194,6 +204,7 @@ public sealed class CandidateMonitor : IDisposable
                     var settings = _settings();
                     _hud.SetContent(new TranslationResult(displayable), settings);
                     _hud.ShowAt(snapshot, caret, settings);
+                    _offer = (cancellation, window);
                 });
             }
             catch (OperationCanceledException)
@@ -217,6 +228,7 @@ public sealed class CandidateMonitor : IDisposable
     private void EndCandidate(CandidateSession session)
     {
         _misses = 0;
+        _hasCandidate = false;
         if (session.Reset())
         {
             _ui.BeginInvoke(() =>
@@ -227,6 +239,47 @@ public sealed class CandidateMonitor : IDisposable
                 }
             });
         }
+    }
+
+    /// <summary>
+    /// Click-to-insert: replaces the pinyin still being typed with <paramref name="text"/>.
+    /// Only while the IME candidate is on screen, outside password fields, and into the window
+    /// that was in front when the user clicked. Logs the outcome, never the text.
+    /// </summary>
+    public void Insert(string text)
+    {
+        _ui.VerifyAccess();
+        var session = _session;
+        var target = Native.GetForegroundWindow();
+        // The click must belong to the candidate the HUD is showing, typed in the window in front.
+        if (session is null || !_hasCandidate || _offer is not { } offer
+            || offer.Candidate.IsCancellationRequested || offer.Window != target
+            || Native.ProcessId(target) == _ownPid
+            || Interlocked.Exchange(ref _inserting, 1) == 1)
+        {
+            return;
+        }
+        _offer = null;
+        _hud.HideHud();
+        // Not re-checking the candidate itself: Esc is meant to make it disappear.
+        bool MayInsert() => ReferenceEquals(_session, session) && !session.IsInvalidated
+            && _secureFocus?.IsSecure != true;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var outcome = await TextInserter.ReplaceCompositionAsync(text, target, MayInsert);
+                Log.Write($"insert outcome={outcome} length={text.Length}");
+            }
+            catch (Exception error)
+            {
+                Log.Write($"insert failed: {error.GetType().Name}");
+            }
+            finally
+            {
+                Volatile.Write(ref _inserting, 0);
+            }
+        });
     }
 
     public void Dispose()

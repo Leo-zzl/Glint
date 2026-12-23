@@ -8,8 +8,10 @@ using Glint.Platform;
 namespace Glint.App;
 
 /// <summary>
-/// Single, click-through, non-activating, top-most HUD (counterpart of the macOS NSPanel HUD).
-/// It never takes focus and never changes the IME selection.
+/// Single, non-activating, top-most HUD (counterpart of the macOS NSPanel HUD). It never
+/// takes focus and never changes the IME selection. With click-to-insert on, it accepts
+/// clicks without activating (WM_MOUSEACTIVATE → MA_NOACTIVATE) so the target app keeps focus
+/// and its IME composition; otherwise it is click-through.
 /// </summary>
 public sealed class HudWindow : Window
 {
@@ -21,6 +23,12 @@ public sealed class HudWindow : Window
     private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal };
     private readonly Border _border;
     private IntPtr _hwnd;
+    private bool _clickable;
+
+    /// <summary>Raised on the UI thread with the option the user clicked.</summary>
+    public event Action<string>? OptionClicked;
+
+    private static readonly Brush HoverBrush = new SolidColorBrush(Color.FromArgb(0x33, 0x6C, 0xA8, 0xFF));
 
     public HudWindow()
     {
@@ -32,6 +40,7 @@ public sealed class HudWindow : Window
         Topmost = true;
         Focusable = false;
         IsHitTestVisible = false;
+        Cursor = System.Windows.Input.Cursors.Hand;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
         Title = "Glint HUD";
@@ -52,12 +61,48 @@ public sealed class HudWindow : Window
     {
         base.OnSourceInitialized(e);
         _hwnd = new WindowInteropHelper(this).Handle;
+        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        ApplyClickable();
+    }
+
+    /// <summary>Click-to-insert: the HUD takes mouse clicks (never focus) instead of passing them through.</summary>
+    public void SetClickable(bool clickable)
+    {
+        if (_clickable == clickable)
+        {
+            return;
+        }
+        _clickable = clickable;
+        ApplyClickable();
+    }
+
+    private void ApplyClickable()
+    {
+        IsHitTestVisible = _clickable;
+        if (_hwnd == IntPtr.Zero)
+        {
+            return;
+        }
         var ex = Native.ExStyle(_hwnd)
             | Native.WS_EX_NOACTIVATE
             | Native.WS_EX_TOOLWINDOW
-            | Native.WS_EX_TRANSPARENT
             | Native.WS_EX_TOPMOST;
+        ex = _clickable ? ex & ~Native.WS_EX_TRANSPARENT : ex | Native.WS_EX_TRANSPARENT;
         Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(ex));
+    }
+
+    private const int WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_NOACTIVATE = 3;
+
+    private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_MOUSEACTIVATE)
+        {
+            // Keep the app the user is typing in active, so its IME composition survives the click.
+            handled = true;
+            return new IntPtr(MA_NOACTIVATE);
+        }
+        return IntPtr.Zero;
     }
 
     public void EnsureCreated()
@@ -93,9 +138,34 @@ public sealed class HudWindow : Window
                 var pos = string.Join(" ", option.PartsOfSpeech.Select(p => p.Abbreviation()));
                 block.Inlines.Add(new System.Windows.Documents.Run($" {pos}") { Foreground = Secondary, FontSize = settings.FontSize * 0.8 });
             }
-            _row.Children.Add(block);
+            _row.Children.Add(Clickable(block, option.Text));
         }
         _row.Opacity = 1;
+    }
+
+    private UIElement Clickable(TextBlock block, string text)
+    {
+        var margin = block.Margin;
+        block.Margin = new Thickness(0);
+        var item = new Border
+        {
+            Child = block,
+            Margin = margin,
+            Padding = new Thickness(3, 0, 3, 0),
+            CornerRadius = new CornerRadius(4),
+            Background = Brushes.Transparent,
+        };
+        item.MouseEnter += (_, _) => item.Background = HoverBrush;
+        item.MouseLeave += (_, _) => item.Background = Brushes.Transparent;
+        item.MouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            if (_clickable && _row.Opacity >= 1)
+            {
+                OptionClicked?.Invoke(text);
+            }
+        };
+        return item;
     }
 
     /// <summary>Dims the current text while a newer candidate is being translated.</summary>
