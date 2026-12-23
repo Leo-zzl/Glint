@@ -3,19 +3,28 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jsogn/Glint/releases/latest">
-    <img alt="下载 Glint 最新发布" src="https://img.shields.io/github/v/release/jsogn/Glint?label=Download&amp;style=flat-square&amp;color=2F7DFF">
-  </a>
+  <a href="Windows/README.md"><img alt="Windows 11 预览版" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-2F7DFF?style=flat-square"></a>
   <img alt="macOS 15+" src="https://img.shields.io/badge/macOS-15%2B-24292F?logo=apple&logoColor=white&style=flat-square">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple_Silicon-arm64-57606A?style=flat-square">
-  <img alt="本地离线" src="https://img.shields.io/badge/privacy-local_%26_offline-30363D?style=flat-square">
 </p>
 
 Glint 是一款为中文母语者打造的英语学习工具，也支持其他目标语言。输入中文拼音时，译文会出现在候选栏旁，不打断输入。它不替换输入法，也不会改变你的输入习惯。
 
 [![Glint 45 秒产品演示](docs/assets/glint-video-cover-clean.jpg)](https://www.bilibili.com/video/BV1spnb6kEtW/)
 
-## 安装
+本仓库在 [jsogn/Glint](https://github.com/jsogn/Glint) 的基础上增加了 Windows 版本。下方的 Windows 构建来自本仓库，macOS 安装包和 Homebrew 配方由上游提供。
+
+## Windows 11 预览版
+
+1. 登录 GitHub，打开本仓库的 [Windows 构建记录](https://github.com/Leo-zzl/Glint/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建。
+2. 在页面底部的 **Artifacts** 下载 `Glint-win-x64`（Intel 或 AMD）或 `Glint-win-arm64`（ARM）。解压下载文件和其中的同名 ZIP，保留整个 `Glint` 文件夹，运行 `Glint.exe`。
+3. 切换到微软拼音，输入 `nihao`，在候选栏选中“你好”即可看到英文释义。
+
+默认只使用本地英语词典。翻译长句或学习其他语言时，可安装 [Ollama](https://ollama.com)，运行 `ollama pull translategemma:4b`，再到 **长句翻译模型** 选择本地 Ollama，点击 **保存并应用**。
+
+**隐私提示**　使用本地词典和本地 TranslateGemma 时，候选词留在本机。在线翻译默认关闭。启用在线 API 后，需要模型翻译的当前候选词会发送给所选服务商，即使你还没有确认上屏。详情见 [Windows 使用与构建指南](Windows/README.md)。
+
+## macOS 安装
 
 需要 **macOS 15 或更高版本**，仅支持 **Apple Silicon Mac**。
 
@@ -31,7 +40,7 @@ brew install --cask jsogn/glint/glint
 
 ### 直接下载
 
-普通用户[点击下载最新版安装包](https://github.com/jsogn/Glint/releases/latest)，
+从上游[下载 macOS 安装包](https://github.com/jsogn/Glint/releases/latest)，
 推荐选择 `Glint-*-macOS-arm64.pkg`。如果 macOS 首次阻止打开，请在
 **系统设置 → 隐私与安全性** 中允许一次，再重新打开安装包。
 
@@ -41,7 +50,7 @@ Glint 通过 GitHub 发布无 Developer ID 签名的安装包。macOS 的首次�
 也可以在下载页选择 DMG，打开后将 Glint 拖入“应用程序”文件夹。不要直接从
 DMG 或“下载”目录运行。
 
-## 首次使用
+### macOS 首次使用
 
 1. 从“应用程序”打开 Glint。
 2. 在 **系统设置 → 隐私与安全性 → 辅助功能** 中打开 Glint 的开关，然后重新打开
@@ -50,7 +59,7 @@ DMG 或“下载”目录运行。
 4. 默认学习英语；如需其他语言，可在“语言与翻译”中切换，首次使用对应 Apple
    翻译方向时安装语言包。
 
-## 特点
+## macOS 功能
 
 - **随手可见**：在拼音候选旁显示当前目标语言译文，不打断输入。
 - **覆盖词句**：支持常用词语、短语和短句翻译。
@@ -61,7 +70,7 @@ DMG 或“下载”目录运行。
 - **自由调整**：显示数量、快捷键、朗读语速和登录启动均可配置。
 - **隐私友好**：仅读取当前候选，不读取正文，也不保存输入历史。
 
-## 输入法支持
+## macOS 输入法支持
 
 | 输入法 | 支持程度 | 说明 |
 | --- | --- | --- |
@@ -73,7 +82,7 @@ DMG 或“下载”目录运行。
 | Rime / 鼠须管 | ⭐⭐⭐⭐ | 需在软件内安装候选读取支持 |
 | 其他输入法 | ⭐⭐⭐ | 视候选结构而定 |
 
-## 隐私
+## macOS 隐私
 
 - 无需账号，不收集候选文本、翻译结果或输入历史。
 - 核心词典和模型推理完全在本机完成，日常翻译无需联网。
@@ -84,12 +93,12 @@ DMG 或“下载”目录运行。
 - 不截图，不安装键盘事件监听；插入译文时不写入系统剪贴板。
 - 在密码框、终端安全输入等场景中自动跳过。
 
-## 从源码构建
+## 从源码构建 macOS 版
 
 需要 macOS 26、Apple Silicon、Xcode 26 和 XcodeGen：
 
 ```bash
-git clone https://github.com/jsogn/Glint.git
+git clone https://github.com/Leo-zzl/Glint.git
 cd Glint
 ./scripts/run.sh
 ```
@@ -98,7 +107,7 @@ cd Glint
 [架构设计](docs/ARCHITECTURE.md)和
 [macOS 兼容性](docs/MACOS-COMPATIBILITY.md)。
 
-## Star 趋势
+## 上游项目 Star 趋势
 
 <p align="center">
   <a href="https://www.star-history.com/#jsogn/Glint&amp;Date">

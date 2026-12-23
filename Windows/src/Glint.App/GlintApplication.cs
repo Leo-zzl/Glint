@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using Glint.Core;
 using Glint.Dictionary;
+using Glint.Inference;
 using Glint.Platform;
 using Forms = System.Windows.Forms;
 
@@ -75,13 +76,23 @@ public sealed class GlintApplication : Application
 
         var appDirectory = AppContext.BaseDirectory;
         _dictionaries = BundledDictionaries.Load(appDirectory);
-        _models = new ModelTranslationService(() => Dispatcher.BeginInvoke(() => _window?.Refresh()));
+        _models = new ModelTranslationService(
+            () => Dispatcher.BeginInvoke(() => _window?.Refresh()),
+            (provider, applied) => Dispatcher.BeginInvoke(() => MarkProviders(applied, new Dictionary<TranslationProvider, bool> { [provider] = true })));
         _models.Apply(Settings);
         _router = new SmartRouter(_dictionaries.Router, _models, _dictionaries.PartOfSpeech);
 
         _hud = new HudWindow { Left = -32000, Top = -32000 };
         _hud.EnsureCreated();
         _monitor = new CandidateMonitor(Dispatcher, _hud, () => Settings, () => _router!);
+        _hud.SetClickable(Settings.ClickToInsert);
+        _hud.OptionClicked += text =>
+        {
+            if (Settings.ClickToInsert)
+            {
+                _monitor?.Insert(text);
+            }
+        };
         _monitor.Start();
 
         CreateTray();
@@ -92,12 +103,23 @@ public sealed class GlintApplication : Application
         }
     }
 
-    public void UpdateSettings(Action<AppSettings> change)
+    public void UpdateSettings(Action<AppSettings> change, bool reloadModels = false)
     {
+        Dispatcher.VerifyAccess();
+        var previous = Settings;
+        var copy = previous.Clone();
+        change(copy);
+        // Provider verification and display preferences must not restart a translation.
+        var restart = reloadModels || previous.Enabled != copy.Enabled
+            || previous.Target != copy.Target || previous.Mode != copy.Mode
+            || previous.DwellMilliseconds != copy.DwellMilliseconds
+            || ModelTranslationService.ConfigKey(previous) != ModelTranslationService.ConfigKey(copy);
+        if (restart)
+        {
+            _monitor?.StopSession();
+        }
         lock (_settingsLock)
         {
-            var copy = _settings.Clone();
-            change(copy);
             _settings = copy;
             try
             {
@@ -108,10 +130,52 @@ public sealed class GlintApplication : Application
                 Log.Write($"settings save failed: {error.GetType().Name}");
             }
         }
-        _models?.Apply(Settings);
-        _monitor?.ClearCache();
+        if (restart)
+        {
+            if (reloadModels)
+            {
+                _models?.Reload(copy);
+            }
+            else
+            {
+                _models?.Apply(copy);
+            }
+            _monitor?.StartSession(copy);
+        }
+        _hud?.SetClickable(copy.ClickToInsert);
         RefreshTray();
         _window?.Refresh();
+    }
+
+    /// <summary>
+    /// Records which providers worked with the given configuration (saved or a draft being
+    /// tested). A draft's mark shows once the same values are saved.
+    /// </summary>
+    public void MarkProviders(AppSettings tested, IReadOnlyDictionary<TranslationProvider, bool> outcomes)
+    {
+        var changes = outcomes
+            .Where(o => o.Key != TranslationProvider.None)
+            .Select(o => (Key: o.Key.ToString(), Fingerprint: o.Value ? tested.Fingerprint(o.Key) : null))
+            .ToList();
+        var current = Settings.VerifiedProviders;
+        if (changes.All(c => c.Fingerprint is null ? !current.ContainsKey(c.Key) : current.TryGetValue(c.Key, out var f) && f == c.Fingerprint))
+        {
+            return;
+        }
+        UpdateSettings(s =>
+        {
+            foreach (var (key, fingerprint) in changes)
+            {
+                if (fingerprint is null)
+                {
+                    s.VerifiedProviders.Remove(key);
+                }
+                else
+                {
+                    s.VerifiedProviders[key] = fingerprint;
+                }
+            }
+        });
     }
 
     public void ShowMainWindow()

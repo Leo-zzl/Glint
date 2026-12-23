@@ -21,18 +21,22 @@ public sealed class CandidateMonitor : IDisposable
     private readonly HudWindow _hud;
     private readonly Func<AppSettings> _settings;
     private readonly Func<SmartRouter> _router;
-    private readonly TranslationMemo _memo = new();
-    private readonly TypingActivityTracker _tracker = new();
+    private volatile CandidateSession? _session;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly CancellationTokenSource _stop = new();
     private readonly uint _ownPid = (uint)Environment.ProcessId;
     private Thread? _thread;
     private CandidateReader? _reader;
     private InputContext.SecureFocusTracker? _secureFocus;
-    private CancellationTokenSource? _translation;
-    private CandidateSnapshot? _lastSnapshot;
     private int _misses;
-    private bool _hudVisible;
+    private volatile bool _hasCandidate;
+    private int _inserting;
+
+    /// <summary>
+    /// What the HUD currently offers for insertion: the translation's token (cancelled as soon as
+    /// the candidate changes or ends) and the window the candidate was typed in. UI thread only.
+    /// </summary>
+    private (CancellationToken Candidate, IntPtr Window)? _offer;
 
     public CandidateMonitor(Dispatcher ui, HudWindow hud, Func<AppSettings> settings, Func<SmartRouter> router)
     {
@@ -40,6 +44,7 @@ public sealed class CandidateMonitor : IDisposable
         _hud = hud;
         _settings = settings;
         _router = router;
+        StartSession(settings());
     }
 
     public CandidateReader? Reader => _reader;
@@ -56,7 +61,22 @@ public sealed class CandidateMonitor : IDisposable
         _thread.Start();
     }
 
-    public void ClearCache() => _memo.Clear();
+    public void StopSession()
+    {
+        _ui.VerifyAccess();
+        _session?.Invalidate();
+        _session = null;
+        _hud.HideHud();
+    }
+
+    public void StartSession(AppSettings settings)
+    {
+        _ui.VerifyAccess();
+        if (settings.Enabled)
+        {
+            _session = new CandidateSession(settings.Target, settings.Mode, settings.DwellMilliseconds);
+        }
+    }
 
     private void Run()
     {
@@ -82,22 +102,22 @@ public sealed class CandidateMonitor : IDisposable
 
     private int Tick()
     {
-        var settings = _settings();
-        if (!settings.Enabled || _reader is null)
+        var session = _session;
+        if (session is null || _reader is null)
         {
-            EndSession();
+            _misses = 0;
             return PausedIntervalMs;
         }
         if (InputContext.ForegroundProcessId() == _ownPid)
         {
-            EndSession();
+            EndCandidate(session);
             return PausedIntervalMs;
         }
 
         // Secure input is skipped entirely: no candidate is read while a password field has focus.
         if (_secureFocus?.IsSecure == true)
         {
-            EndSession();
+            EndCandidate(session);
             return StableIntervalMs;
         }
 
@@ -106,63 +126,63 @@ public sealed class CandidateMonitor : IDisposable
         {
             if (++_misses >= MissesBeforeHide)
             {
-                EndSession();
+                EndCandidate(session);
             }
             return ActiveIntervalMs;
         }
         _misses = 0;
+        _hasCandidate = true;
 
         var now = _clock.ElapsedMilliseconds;
-        var activity = _tracker.Observe(snapshot.Text, snapshot.ItemRect, now, settings.DwellMilliseconds);
-        _lastSnapshot = snapshot;
-        switch (activity.Kind)
+        switch (session.Observe(snapshot.Text, snapshot.ItemRect, now))
         {
             case CandidateActivityKind.Changed:
-                CancelTranslation();
-                if (_hudVisible)
+                _ui.BeginInvoke(() =>
                 {
-                    _ui.BeginInvoke(_hud.MarkStale);
-                }
+                    if (!session.IsInvalidated && _hud.IsVisible)
+                    {
+                        _hud.MarkStale();
+                    }
+                });
                 break;
             case CandidateActivityKind.Dwelling:
-                BeginTranslation(snapshot, activity.Revision, settings);
+                BeginTranslation(snapshot, session);
                 break;
         }
 
-        if (_tracker.IsDwelling)
+        if (session.IsDwelling)
         {
             return StableIntervalMs;
         }
-        var untilDwell = _tracker.MillisecondsUntilDwell(now, settings.DwellMilliseconds);
+        var untilDwell = session.MillisecondsUntilDwell(now);
         return untilDwell is { } ms ? (int)Math.Clamp(ms, 10, ActiveIntervalMs) : ActiveIntervalMs;
     }
 
-    private void BeginTranslation(CandidateSnapshot snapshot, ulong revision, AppSettings settings)
+    private void BeginTranslation(CandidateSnapshot snapshot, CandidateSession session)
     {
-        CancelTranslation();
         if (InputContext.IsSecureFieldFocused(_reader!.Automation))
         {
-            EndSession();
+            EndCandidate(session);
             return;
         }
-        var cts = new CancellationTokenSource();
-        _translation = cts;
-        var target = settings.Target;
-        var mode = settings.Mode;
+        var cancellation = session.BeginTranslation();
+        var target = session.Target;
+        var mode = session.Mode;
         var candidate = new Candidate(snapshot.Text, CandidateClassifier.Classify(snapshot.Text));
         var request = new TranslationRequest(candidate, new TranslationDirection(target));
         var includeAlternatives = target.SupportsMultipleMeanings();
         var caret = InputContext.CaretRect();
+        var window = Native.GetForegroundWindow();
         _ = Task.Run(async () =>
         {
             try
             {
                 var router = _router();
-                var result = await _memo.GetOrAddAsync(
+                var result = await session.Memo.GetOrAddAsync(
                     TranslationMemo.Key(request, mode, includeAlternatives),
                     token => router.RouteAsync(request, mode, includeAlternatives, token),
-                    cts.Token);
-                if (cts.IsCancellationRequested || _tracker.Revision != revision)
+                    cancellation);
+                if (cancellation.IsCancellationRequested)
                 {
                     return;
                 }
@@ -171,7 +191,7 @@ public sealed class CandidateMonitor : IDisposable
                     .ToList();
                 await _ui.InvokeAsync(() =>
                 {
-                    if (cts.IsCancellationRequested || _tracker.Revision != revision)
+                    if (cancellation.IsCancellationRequested)
                     {
                         return;
                     }
@@ -179,12 +199,12 @@ public sealed class CandidateMonitor : IDisposable
                     {
                         // Runtime misses are silent: hide rather than show stale text.
                         _hud.HideHud();
-                        _hudVisible = false;
                         return;
                     }
-                    _hud.SetContent(new TranslationResult(displayable), _settings());
-                    _hud.ShowAt(_lastSnapshot ?? snapshot, caret, _settings());
-                    _hudVisible = true;
+                    var settings = _settings();
+                    _hud.SetContent(new TranslationResult(displayable), settings);
+                    _hud.ShowAt(snapshot, caret, settings);
+                    _offer = (cancellation, window);
                 });
             }
             catch (OperationCanceledException)
@@ -196,37 +216,75 @@ public sealed class CandidateMonitor : IDisposable
                 // Runtime errors hide the translation silently instead of leaving stale text.
                 await _ui.InvokeAsync(() =>
                 {
-                    if (!cts.IsCancellationRequested && _tracker.Revision == revision)
+                    if (!cancellation.IsCancellationRequested)
                     {
                         _hud.HideHud();
-                        _hudVisible = false;
                     }
                 });
+            }
+        }, cancellation);
+    }
+
+    private void EndCandidate(CandidateSession session)
+    {
+        _misses = 0;
+        _hasCandidate = false;
+        if (session.Reset())
+        {
+            _ui.BeginInvoke(() =>
+            {
+                if (!session.IsInvalidated)
+                {
+                    _hud.HideHud();
+                }
+            });
+        }
+    }
+
+    /// <summary>
+    /// Click-to-insert: replaces the pinyin still being typed with <paramref name="text"/>.
+    /// Only while the IME candidate is on screen, outside password fields, and into the window
+    /// that was in front when the user clicked. Logs the outcome, never the text.
+    /// </summary>
+    public void Insert(string text)
+    {
+        _ui.VerifyAccess();
+        var session = _session;
+        var target = Native.GetForegroundWindow();
+        // The click must belong to the candidate the HUD is showing, typed in the window in front.
+        if (session is null || !_hasCandidate || _offer is not { } offer
+            || offer.Candidate.IsCancellationRequested || offer.Window != target
+            || Native.ProcessId(target) == _ownPid
+            || Interlocked.Exchange(ref _inserting, 1) == 1)
+        {
+            return;
+        }
+        _offer = null;
+        _hud.HideHud();
+        // Not re-checking the candidate itself: Esc is meant to make it disappear.
+        bool MayInsert() => ReferenceEquals(_session, session) && !session.IsInvalidated
+            && _secureFocus?.IsSecure != true;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var outcome = await TextInserter.ReplaceCompositionAsync(text, target, MayInsert);
+                Log.Write($"insert outcome={outcome} length={text.Length}");
+            }
+            catch (Exception error)
+            {
+                Log.Write($"insert failed: {error.GetType().Name}");
+            }
+            finally
+            {
+                Volatile.Write(ref _inserting, 0);
             }
         });
     }
 
-    private void CancelTranslation()
-    {
-        _translation?.Cancel();
-        _translation = null;
-    }
-
-    private void EndSession()
-    {
-        CancelTranslation();
-        _misses = 0;
-        _tracker.Reset();
-        _lastSnapshot = null;
-        if (_hudVisible)
-        {
-            _hudVisible = false;
-            _ui.BeginInvoke(_hud.HideHud);
-        }
-    }
-
     public void Dispose()
     {
+        StopSession();
         _stop.Cancel();
         _thread?.Join(1000);
     }

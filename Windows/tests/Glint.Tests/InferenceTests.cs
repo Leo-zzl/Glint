@@ -210,4 +210,46 @@ public class InferenceTests
 
         await Assert.ThrowsAsync<TranslationEngineException>(() => engine.TranslateAsync(Sentence("今天天气不错")));
     }
+
+    [Fact]
+    public async Task OllamaTranslateGemmaUsesSingleUserMessageTemplate()
+    {
+        var handler = new FakeHandler((_, _) => Reply("The weather is nice today, let's go for a walk in the park."));
+        var options = TranslationProviders.Options(TranslationProvider.Ollama, new Uri(TranslationProvider.Ollama.DefaultBaseUrl()), "", null);
+        using var engine = new ChatCompletionTranslationEngine(options, handler);
+
+        var result = await engine.TranslateAsync(Sentence("今天天气不错，我们去公园散步吧。"));
+
+        Assert.Equal("The weather is nice today, let's go for a walk in the park.", result?.Text);
+        var (request, body) = Assert.Single(handler.Requests);
+        Assert.Equal("http://127.0.0.1:11434/v1/chat/completions", request.RequestUri!.ToString());
+        Assert.Null(request.Headers.Authorization);
+        var json = JsonNode.Parse(body)!;
+        Assert.Equal("translategemma:4b", json["model"]!.GetValue<string>());
+        var message = Assert.Single(json["messages"]!.AsArray())!;
+        Assert.Equal("user", message["role"]!.GetValue<string>());
+        var content = message["content"]!.GetValue<string>();
+        Assert.StartsWith("You are a professional Chinese (zh-Hans) to English (en) translator.", content);
+        Assert.EndsWith("into English:\n\n\n今天天气不错，我们去公园散步吧。", content);
+        Assert.False(json.AsObject().ContainsKey("chat_template_kwargs"));
+        Assert.True(options.IsLoopback);
+    }
+
+    [Theory]
+    [InlineData("translategemma:4b", PromptStyle.TranslateGemma)]
+    [InlineData("TranslateGemma:12b-it-q4_K_M", PromptStyle.TranslateGemma)]
+    [InlineData("qwen3:4b", PromptStyle.Instruction)]
+    [InlineData("deepseek-flash", PromptStyle.Instruction)]
+    public void PromptStyleFollowsModelName(string model, PromptStyle expected)
+    {
+        Assert.Equal(expected, LlmTranslationPrompt.StyleFor(model));
+    }
+
+    [Fact]
+    public void TranslateGemmaTemplateNamesTargetLanguage()
+    {
+        var prompt = LlmTranslationPrompt.TranslateGemma("你好", TranslationTarget.Japanese);
+        Assert.Contains("to Japanese (ja) translator", prompt);
+        Assert.Contains("Produce only the Japanese translation", prompt);
+    }
 }

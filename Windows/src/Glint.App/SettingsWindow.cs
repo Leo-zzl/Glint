@@ -19,7 +19,7 @@ public sealed class SettingsWindow : Window
     private readonly CheckBox _enabled = new() { Content = "启用 Glint" };
     private readonly TextBlock _modelStatus = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly TextBlock _modelTest = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Brushes.DimGray };
-    private readonly ComboBox _provider = new() { Width = 260 };
+    private readonly ComboBox _provider = new() { Width = 340 };
     private readonly StackPanel _localPanel = new();
     private readonly StackPanel _remotePanel = new();
     private readonly TextBox _llamaServer = new() { Width = 260 };
@@ -39,6 +39,15 @@ public sealed class SettingsWindow : Window
         Text = "使用在线 API 时，当前候选词会发送到该服务商的服务器（只发送候选词，不发送正文；密码框中不读取）。公司电脑请先确认是否符合公司规定。",
     };
     private Button? _testButton;
+    private UIElement? _apiKeyRow;
+    private UIElement? _fallbackRow;
+    private readonly ComboBox _fallback = new() { Width = 340 };
+    private readonly TextBlock _fallbackHint = Hint(
+        "在线接口出错或 8 秒内没有响应时，改用本机 Ollama 翻译，并在 60 秒内直接使用本机模型；两者都不可用就不显示译文。"
+        + "Ollama 地址和模型沿用“本地 Ollama 模型”里保存的设置，默认 127.0.0.1:11434、translategemma:4b。");
+    private readonly TextBlock _ollamaHint = Hint(
+        "先安装 Ollama（ollama.com），在命令行运行 ollama pull translategemma:4b 下载模型（约 3.3 GB）。"
+        + "Glint 会用 TranslateGemma 专用的翻译提示词，候选词不出本机。模型名可以换成 translategemma:12b 等。");
     private bool _loading;
 
     public SettingsWindow(GlintApplication app)
@@ -112,6 +121,9 @@ public sealed class SettingsWindow : Window
         var pos = new CheckBox { Content = "显示词性（仅英语）", IsChecked = s.ShowPartsOfSpeech };
         pos.Click += (_, _) => Update(x => x.ShowPartsOfSpeech = pos.IsChecked == true);
 
+        var clickToInsert = new CheckBox { Content = "点击浮窗里的译文直接上屏（替换正在输入的拼音）", IsChecked = s.ClickToInsert };
+        clickToInsert.Click += (_, _) => Update(x => x.ClickToInsert = clickToInsert.IsChecked == true);
+
         var position = new ComboBox { Width = 160 };
         position.Items.Add(new ComboBoxItem { Content = "自动", Tag = HudPositionPreference.Auto });
         position.Items.Add(new ComboBoxItem { Content = "候选栏上方", Tag = HudPositionPreference.Above });
@@ -129,6 +141,7 @@ public sealed class SettingsWindow : Window
             "显示与触发",
             Row("最多显示释义", maxOptions),
             pos,
+            clickToInsert,
             Row("显示位置", position),
             Row("字号", fontSize),
             Row("停顿后翻译 (ms)", dwell)));
@@ -171,23 +184,29 @@ public sealed class SettingsWindow : Window
         _localPanel.Children.Add(Row("llama-server.exe", FileRow(_llamaServer, "llama-server.exe|llama-server.exe|可执行文件 (*.exe)|*.exe")));
         _localPanel.Children.Add(Row("模型文件 (.gguf)", FileRow(_llamaModel, "GGUF 模型 (*.gguf)|*.gguf")));
         _localPanel.Children.Add(Row("端口", _llamaPort));
-        _localPanel.Children.Add(Hint("已经自己运行了 llama-server、Ollama 或 LM Studio？把上面的 llama-server.exe 留空，在下面填它的地址："));
+        _localPanel.Children.Add(Hint("用 Ollama 的话请直接在“翻译引擎”里选“本地 Ollama 模型”。已经自己运行了 llama-server 或 LM Studio？把上面的 llama-server.exe 留空，在下面填它的地址："));
         _localPanel.Children.Add(Row("已运行服务地址", _llamaUrl));
         _localPanel.Children.Add(Row("模型名称", _llamaModelName));
-        _localPanel.Children.Add(Hint("Ollama、LM Studio 需要填模型名称（如 qwen3:4b）；Glint 启动的 llama-server 不需要。"));
+        _localPanel.Children.Add(Hint("LM Studio 需要填模型名称；Glint 启动的 llama-server 不需要。"));
 
+        _remotePanel.Children.Add(_ollamaHint);
         _remotePanel.Children.Add(Row("服务地址", _baseUrl));
         _remotePanel.Children.Add(Row("模型", _model));
-        _remotePanel.Children.Add(Row("API Key", _apiKey));
+        _apiKeyRow = Row("API Key", _apiKey);
+        _remotePanel.Children.Add(_apiKeyRow);
         _remotePanel.Children.Add(_apiKeyNote);
+        _fallback.Items.Add(new ComboBoxItem { Content = "不使用（直接不显示译文）", Tag = TranslationProvider.None });
+        _fallback.Items.Add(new ComboBoxItem { Content = "本地 Ollama（translategemma:4b）", Tag = TranslationProvider.Ollama });
+        _fallbackRow = Row("在线不可用时改用", _fallback);
+        _remotePanel.Children.Add(_fallbackRow);
+        _remotePanel.Children.Add(_fallbackHint);
         _remotePanel.Children.Add(_privacyNote);
 
         var save = new Button { Content = "保存并应用", Padding = new Thickness(12, 4, 12, 4) };
         save.Click += (_, _) =>
         {
             var draft = Draft();
-            _app.UpdateSettings(x => CopyModelSettings(draft, x));
-            _app.Models?.Reload(_app.Settings);
+            _app.UpdateSettings(x => CopyModelSettings(draft, x), reloadModels: true);
             _apiKey.Clear();
             Refresh();
         };
@@ -209,13 +228,48 @@ public sealed class SettingsWindow : Window
             _modelStatus);
     }
 
+    /// <summary>Shows next to each engine whether it is set up and has been seen working.</summary>
+    private void RefreshProviderLabels(AppSettings s)
+    {
+        foreach (ComboBoxItem item in _provider.Items)
+        {
+            if (item.Tag is TranslationProvider provider)
+            {
+                item.Content = provider == TranslationProvider.None
+                    ? provider.DisplayName()
+                    : $"{provider.DisplayName()}　·　{s.State(provider).Label()}";
+                item.Foreground = s.State(provider) switch
+                {
+                    ProviderState.Verified => Brushes.ForestGreen,
+                    ProviderState.NotConfigured when provider != TranslationProvider.None => Brushes.Gray,
+                    _ => Brushes.Black,
+                };
+            }
+        }
+        foreach (ComboBoxItem item in _fallback.Items)
+        {
+            if (item.Tag is TranslationProvider.Ollama)
+            {
+                item.Content = $"本地 Ollama（translategemma:4b）　·　{s.State(TranslationProvider.Ollama).Label()}";
+            }
+        }
+    }
+
     private TranslationProvider SelectedProvider =>
         _provider.SelectedItem is ComboBoxItem { Tag: TranslationProvider provider } ? provider : TranslationProvider.None;
 
     private void LoadProviderFields(AppSettings s, TranslationProvider provider)
     {
         _localPanel.Visibility = provider == TranslationProvider.LocalLlama ? Visibility.Visible : Visibility.Collapsed;
-        _remotePanel.Visibility = provider.IsRemote() ? Visibility.Visible : Visibility.Collapsed;
+        _remotePanel.Visibility = provider.UsesEndpointFields() ? Visibility.Visible : Visibility.Collapsed;
+        var remote = provider.IsRemote() ? Visibility.Visible : Visibility.Collapsed;
+        _apiKeyRow?.SetValue(VisibilityProperty, remote);
+        _apiKeyNote.Visibility = remote;
+        _privacyNote.Visibility = remote;
+        _fallbackRow?.SetValue(VisibilityProperty, remote);
+        _fallbackHint.Visibility = remote;
+        _fallback.SelectedIndex = s.FallbackProvider == TranslationProvider.Ollama ? 1 : 0;
+        _ollamaHint.Visibility = provider == TranslationProvider.Ollama ? Visibility.Visible : Visibility.Collapsed;
         _testButton?.SetValue(IsEnabledProperty, provider != TranslationProvider.None);
         _modelTest.Text = "";
         _llamaServer.Text = s.LlamaServerPath;
@@ -224,7 +278,7 @@ public sealed class SettingsWindow : Window
         _llamaUrl.Text = s.LlamaExternalUrl;
         var localModel = s.Endpoint(TranslationProvider.LocalLlama).Model;
         _llamaModelName.Text = localModel == TranslationProvider.LocalLlama.DefaultModel() ? "" : localModel;
-        if (provider.IsRemote())
+        if (provider.UsesEndpointFields())
         {
             var endpoint = s.Endpoint(provider);
             _baseUrl.Text = endpoint.BaseUrl;
@@ -246,6 +300,10 @@ public sealed class SettingsWindow : Window
         draft.LlamaModelPath = _llamaModel.Text.Trim().Trim('"');
         draft.LlamaPort = int.TryParse(_llamaPort.Text, out var port) ? port : TranslationProviders.DefaultLlamaPort;
         draft.LlamaExternalUrl = _llamaUrl.Text.Trim();
+        if (provider.IsRemote())
+        {
+            draft.FallbackProvider = _fallback.SelectedItem is ComboBoxItem { Tag: TranslationProvider fallback } ? fallback : TranslationProvider.None;
+        }
         if (provider == TranslationProvider.LocalLlama)
         {
             draft.Endpoints[TranslationProvider.LocalLlama.ToString()] = new RemoteEndpoint
@@ -254,22 +312,43 @@ public sealed class SettingsWindow : Window
                 Model = _llamaModelName.Text.Trim(),
             };
         }
-        if (provider.IsRemote())
+        if (provider.UsesEndpointFields())
         {
             var saved = draft.Endpoint(provider);
             draft.Endpoints[provider.ToString()] = new RemoteEndpoint
             {
                 BaseUrl = _baseUrl.Text.Trim(),
                 Model = _model.Text.Trim(),
-                ProtectedApiKey = _apiKey.Password.Length > 0 ? SecretProtector.Protect(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
+                ProtectedApiKey = !provider.IsRemote() ? ""
+                    : _apiKey.Password.Length > 0 ? ProtectKey(_apiKey.Password.Trim()) : saved.ProtectedApiKey,
             };
         }
         return draft;
     }
 
+    /// <summary>
+    /// DPAPI ciphertext differs on every call, and the "verified" mark is tied to the stored
+    /// ciphertext, so the same typed key must encrypt to the same value for the test and the save.
+    /// Only a hash of the typed key is kept to recognise it.
+    /// </summary>
+    private string ProtectKey(string plain)
+    {
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plain)));
+        if (_lastProtected is { } last && last.Hash == hash)
+        {
+            return last.Cipher;
+        }
+        var cipher = SecretProtector.Protect(plain);
+        _lastProtected = (hash, cipher);
+        return cipher;
+    }
+
+    private (string Hash, string Cipher)? _lastProtected;
+
     private static void CopyModelSettings(AppSettings from, AppSettings to)
     {
         to.Provider = from.Provider;
+        to.FallbackProvider = from.FallbackProvider;
         to.LlamaServerPath = from.LlamaServerPath;
         to.LlamaModelPath = from.LlamaModelPath;
         to.LlamaPort = from.LlamaPort;
@@ -287,14 +366,16 @@ public sealed class SettingsWindow : Window
         if (draft.Provider == TranslationProvider.LocalLlama && draft.LlamaServerPath.Length > 0)
         {
             // Testing a Glint-managed server needs it running: save first.
-            _app.UpdateSettings(x => CopyModelSettings(draft, x));
+            _app.UpdateSettings(x => CopyModelSettings(draft, x), reloadModels: true);
             _apiKey.Clear();
         }
         _testButton.IsEnabled = false;
         _modelTest.Text = "正在测试…";
         try
         {
-            _modelTest.Text = await models.TestAsync(draft);
+            var report = await models.TestAsync(draft);
+            _modelTest.Text = report.Text;
+            _app.MarkProviders(draft, report.Outcomes);
         }
         finally
         {
@@ -374,6 +455,7 @@ public sealed class SettingsWindow : Window
         _enabled.IsChecked = s.Enabled;
         _status.Text = _app.StatusText;
         _modelStatus.Text = _app.ModelStatusText;
+        RefreshProviderLabels(s);
         _languageNote.Text = s.Target == TranslationTarget.English
             ? "英语的词和短语使用内置 CC-CEDICT 与 ECDICT 词典，离线可用；长句由下面的翻译模型处理。"
             : $"{s.Target.ChineseDisplayName()}没有内置词典，全部由下面的翻译模型处理。";
